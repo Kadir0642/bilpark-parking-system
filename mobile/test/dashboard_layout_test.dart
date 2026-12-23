@@ -60,10 +60,15 @@ Future<void> _pumpDashboard(WidgetTester tester, {double textScale = 1.0, VoidCa
 Future<void> _loadRoboto() async {
   final root = Platform.environment['FLUTTER_ROOT'] ?? File(Platform.resolvedExecutable).parent.parent.parent.parent.parent.parent.path;
   final dir = Directory('$root/bin/cache/artifacts/material_fonts');
+  // Dosya adları harf büyüklüğünden bağımsız aranır: Linux (CI) harfe duyarlı, Windows değil.
+  final files = <String, File>{
+    if (dir.existsSync())
+      for (final f in dir.listSync().whereType<File>()) f.uri.pathSegments.last.toLowerCase(): f,
+  };
   final loader = FontLoader('Roboto');
   for (final f in ['regular', 'medium', 'bold', 'black', 'light']) {
-    final file = File('${dir.path}/roboto-$f.ttf');
-    if (file.existsSync()) loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
+    final file = files['roboto-$f.ttf'];
+    if (file != null) loader.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
   }
   await loader.load();
 }
