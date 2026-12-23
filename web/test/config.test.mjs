@@ -80,7 +80,7 @@ before(async () => {
   port = new URL(base).port;
   browser = await puppeteer.launch({
     executablePath: CHROME, headless: true,
-    args: ['--no-first-run', '--host-resolver-rules=MAP panel.example.com 127.0.0.1, MAP 10.example.com 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+    args: ['--no-first-run', '--no-proxy-server', '--host-resolver-rules=MAP panel.example.com 127.0.0.1, MAP 10.example.com 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
   });
 });
 after(async () => {
