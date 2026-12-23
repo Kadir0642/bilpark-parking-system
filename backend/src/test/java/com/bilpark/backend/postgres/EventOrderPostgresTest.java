@@ -120,8 +120,8 @@ class EventOrderPostgresTest {
                     firstWritten.countDown();
                     try {
                         secondDone.await(1500, TimeUnit.MILLISECONDS);
-                        whileFirstIsOpen.run();
-                    } catch (InterruptedException e) {
+                        pool.submit(whileFirstIsOpen).get(20, TimeUnit.SECONDS); // not on this connection
+                    } catch (Exception e) {
                         throw new IllegalStateException(e);
                     }
                 }
