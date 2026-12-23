@@ -6,6 +6,7 @@ import com.bilpark.backend.model.SyncEvent;
 import com.bilpark.backend.model.SyncEventType;
 import com.bilpark.backend.model.SyncScope;
 import com.bilpark.backend.repository.SyncEventRepository;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.ContextClosedEvent;
@@ -13,9 +14,11 @@ import org.springframework.context.event.EventListener;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -23,16 +26,18 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.Objects;
+import java.util.Set;
 
 /**
- * Writes change events to sync_events (in the caller's transaction) and pushes them to the connected
- * SSE clients after commit. Connected clients and the latest version live in memory, so heartbeats
- * and broadcasts never touch the database.
+ * The event log behind live sync. Events are collected while the business transaction runs and written as its last
+ * step ({@link EventLogWriter}: ids follow commit order), so an event exists exactly when its data does. After the
+ * commit the writing request only wakes {@link SseHub}, which sends to the connected clients on its own threads.
+ * Contract for clients: docs/api-canli-senkron.md.
  */
 @Service
 public class SyncService implements ChangePublisher {
@@ -44,31 +49,42 @@ public class SyncService implements ChangePublisher {
     private static final int MAX_BATCHES = 20;
     private static final int RETENTION_DAYS = 7;
 
-    /** One open SSE connection. */
-    static final class Client {
-        final SyncViewer viewer;
-        final SseEmitter emitter;
-        volatile boolean closed;
-
-        Client(SyncViewer viewer, SseEmitter emitter) {
-            this.viewer = viewer;
-            this.emitter = emitter;
-        }
-    }
-
     /** A page of visible events. */
     public record Page(List<SyncEvent> events, boolean hasMore) {}
 
+    /** What a client that has everything up to "since" is missing; version is the latest one at that moment. */
+    public record CatchUp(long version, boolean resetRequired, Page page) {}
+
     private final SyncEventRepository repository;
+    private final EventLogWriter writer;
+    private final TransactionTemplate tx;
     private final JsonMapper mapper;
     private final Clock clock;
-    private final List<Client> clients = new CopyOnWriteArrayList<>();
-    private final AtomicLong lastVersion = new AtomicLong(-1);
+    private final SseHub hub;
 
-    public SyncService(SyncEventRepository repository, JsonMapper mapper, Clock clock) {
+    public SyncService(SyncEventRepository repository, EventLogWriter writer, PlatformTransactionManager txManager,
+                       JsonMapper mapper, Clock clock) {
         this.repository = repository;
+        this.writer = writer;
+        this.tx = new TransactionTemplate(txManager);
         this.mapper = mapper;
         this.clock = clock;
+        this.hub = new SseHub(new SseHub.EventSource() {
+            @Override
+            public List<SyncEvent> after(long version) {
+                return repository.findAfter(version, PageRequest.of(0, SseHub.BATCH));
+            }
+
+            @Override
+            public SseClient.Frame frame(SyncEvent e) {
+                return SyncService.this.frame(e);
+            }
+
+            @Override
+            public boolean outdates(SyncEvent e, SyncViewer viewer) {
+                return changesRights(e, viewer);
+            }
+        });
     }
 
     // ---- publishing -------------------------------------------------------------------------
@@ -104,40 +120,74 @@ public class SyncService implements ChangePublisher {
         e.setTargetUserId(userId);
         e.setPayload(mapper.writeValueAsString(payload != null ? payload : Map.of()));
         e.setCreatedAt(LocalDateTime.now(clock));
-        SyncEvent saved = repository.save(e);
-        afterCommit(() -> broadcast(saved));
-    }
-
-    private void afterCommit(Runnable action) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    action.run();
-                }
-            });
+        if (inTransaction()) {
+            outbox().add(e);
         } else {
-            action.run();
+            tx.executeWithoutResult(s -> outbox().add(e));
         }
     }
 
-    private void broadcast(SyncEvent e) {
-        lastVersion.accumulateAndGet(e.getId(), Math::max);
-        String json = eventJson(e);
-        for (Client c : clients) {
-            if (isVisible(e, c.viewer)) {
-                send(c, SseEmitter.event().id(String.valueOf(e.getId())).name(e.getType().name()).data(json));
-            }
-        }
-    }
-
-    /** After the surrounding transaction commits, completes every stream of this user. */
+    /** After the surrounding transaction commits, ends every stream of this user (its events are sent first). */
     public void closeUserStreams(Long userId) {
-        afterCommit(() -> {
-            for (Client c : clients) {
-                if (userId != null && userId.equals(c.viewer.userId())) close(c);
-            }
-        });
+        if (inTransaction()) {
+            outbox().closeUser(userId);
+        } else {
+            hub.closeUser(userId);
+        }
+    }
+
+    private static boolean inTransaction() {
+        return TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive();
+    }
+
+    /** The outbox of the current transaction. Found among its synchronizations, so REQUIRES_NEW gets its own. */
+    private Outbox outbox() {
+        for (TransactionSynchronization s : TransactionSynchronizationManager.getSynchronizations()) {
+            if (s instanceof Outbox o) return o;
+        }
+        Outbox o = new Outbox();
+        TransactionSynchronizationManager.registerSynchronization(o);
+        return o;
+    }
+
+    /** Events of one transaction: written right before its commit, announced after it. */
+    private final class Outbox implements TransactionSynchronization {
+        private final List<SyncEvent> events = new ArrayList<>();
+        private final List<Long> usersToClose = new ArrayList<>();
+        private boolean written;
+
+        void add(SyncEvent e) {
+            events.add(e);
+            if (written) write(); // published by another beforeCommit callback
+        }
+
+        void closeUser(Long userId) {
+            usersToClose.add(userId);
+        }
+
+        @Override
+        public void beforeCommit(boolean readOnly) {
+            write();
+        }
+
+        private void write() {
+            written = true;
+            if (events.isEmpty()) return;
+            // Business rows first: the lock behind append() must be the last one this transaction asks for
+            repository.flush();
+            writer.append(events);
+            events.clear();
+        }
+
+        // Not afterCommit: that one is skipped when another callback fails or the commit outcome is unknown
+        @Override
+        public void afterCompletion(int status) {
+            if (status == STATUS_ROLLED_BACK) return;
+            usersToClose.forEach(hub::closeUser);
+            hub.wake();
+            if (status == STATUS_UNKNOWN) hub.checkLater();
+        }
     }
 
     // ---- visibility -------------------------------------------------------------------------
@@ -154,26 +204,25 @@ public class SyncService implements ChangePublisher {
 
     // ---- versions & queries -----------------------------------------------------------------
 
-    /** Latest version; hits the database only once (first call), then it is kept up to date in memory. */
-    public long latestVersion() {
-        long v = lastVersion.get();
-        if (v >= 0) return v;
-        lastVersion.compareAndSet(-1, repository.latestVersion());
-        return lastVersion.get();
-    }
-
-    /** Latest version straight from the database (also detects a database reset). */
+    /** Latest version. Every event up to it is committed: ids follow commit order. */
     public long latestVersionFromDb() {
-        long v = repository.latestVersion();
-        lastVersion.set(v);
-        return v;
+        return repository.latestVersion();
     }
 
     /** True when the client cannot catch up from since (older than retained events, or newer than the DB). */
     public boolean resetRequired(long since, long latest) {
+        if (since == latest) return false;
         if (since > latest) return true;
         Long oldest = repository.findFirstByOrderByIdAsc().map(SyncEvent::getId).orElse(null);
         return oldest != null && since < oldest - 1;
+    }
+
+    /** What the viewer missed after since. The version is read before the events, so none can fall between them. */
+    public CatchUp catchUp(long since, SyncViewer viewer) {
+        long latest = latestVersionFromDb();
+        if (resetRequired(since, latest)) return new CatchUp(latest, true, new Page(List.of(), false));
+        if (since == latest) return new CatchUp(latest, false, new Page(List.of(), false));
+        return new CatchUp(latest, false, visibleAfter(since, viewer));
     }
 
     /** Visible events after the version, oldest first, at most 500. */
@@ -219,127 +268,112 @@ public class SyncService implements ChangePublisher {
         return mapper.writeValueAsString(toMap(e));
     }
 
+    private SseClient.Frame frame(SyncEvent e) {
+        return new SseClient.Frame(e.getId(), e.getType().name(), eventJson(e));
+    }
+
+    /** USER_UPDATED with another role or zone: the open stream still filters by the old ones. */
+    private boolean changesRights(SyncEvent e, SyncViewer v) {
+        if (e.getType() != SyncEventType.USER_UPDATED || v.userId() == null
+                || !v.userId().equals(e.getTargetUserId())) return false;
+        JsonNode p = mapper.readTree(e.getPayload());
+        Long zoneId = p.path("zoneId").isNumber() ? p.path("zoneId").asLong() : null;
+        return !v.role().name().equals(p.path("role").asString()) || !Objects.equals(v.zoneId(), zoneId);
+    }
+
     // ---- SSE clients ------------------------------------------------------------------------
 
     /**
-     * Registers a stream and sends HELLO (+ replay when since != null, RESET when it cannot be replayed).
-     * The client is registered first and locked while the initial frames go out, so no event is lost
-     * or interleaved before HELLO.
+     * Opens a stream: HELLO, then the missed events when since != null (RESET when they cannot be replayed), then
+     * live events. The client is registered before the database is read, so an event is either in the replay or
+     * piles up at the client meanwhile. No lock is held during the reads.
      */
     public SseEmitter connect(SyncViewer viewer, Long since) {
-        SseEmitter emitter = new SseEmitter(EMITTER_TIMEOUT_MS);
-        Client client = new Client(viewer, emitter);
-        Runnable remove = () -> {
-            client.closed = true;
-            clients.remove(client);
-        };
-        emitter.onCompletion(remove);
-        emitter.onTimeout(remove);
-        emitter.onError(t -> remove.run());
+        return connect(viewer, since, new SseEmitter(EMITTER_TIMEOUT_MS));
+    }
 
-        long latest = latestVersion();
-        synchronized (client) {
-            clients.add(client);
+    SseEmitter connect(SyncViewer viewer, Long since, SseEmitter emitter) {
+        SseClient client = hub.register(viewer, emitter);
+        try {
+            CatchUp missed = since != null ? catchUp(since, viewer)
+                    : new CatchUp(latestVersionFromDb(), false, new Page(List.of(), false));
+            long latest = missed.version();
+            hub.startFrom(latest);
+
+            List<SseClient.Frame> opening = new ArrayList<>();
             Map<String, Object> hello = new LinkedHashMap<>();
             hello.put("version", latest);
             hello.put("userId", viewer.userId());
             hello.put("role", viewer.role().name());
             hello.put("zoneId", viewer.zoneId());
-            sendLocked(client, SseEmitter.event().name("HELLO").data(mapper.writeValueAsString(hello)));
+            opening.add(new SseClient.Frame(0, "HELLO", mapper.writeValueAsString(hello)));
 
-            if (since != null && !client.closed) {
-                boolean reset;
-                Page page = null;
-                if (resetRequired(since, latestVersionFromDb())) {
-                    reset = true;
-                } else {
-                    page = visibleAfter(since, viewer);
-                    reset = page.hasMore();
+            long covered = latest;
+            long newestVisible = latest;
+            if (missed.resetRequired() || missed.page().hasMore()) {
+                opening.add(new SseClient.Frame(0, "RESET", "{\"version\":" + latest + "}"));
+            } else if (since != null) {
+                newestVisible = since;
+                for (SyncEvent e : missed.page().events()) {
+                    opening.add(frame(e));
+                    newestVisible = e.getId();
                 }
-                if (reset) {
-                    sendLocked(client, SseEmitter.event().name("RESET").data("{\"version\":" + lastVersion.get() + "}"));
-                } else {
-                    for (SyncEvent e : page.events()) {
-                        if (client.closed) break;
-                        sendLocked(client, SseEmitter.event().id(String.valueOf(e.getId()))
-                                .name(e.getType().name()).data(eventJson(e)));
-                    }
-                }
+                covered = Math.max(latest, newestVisible);
             }
+            client.start(opening, covered, newestVisible);
+        } catch (RuntimeException | Error ex) {
+            client.gone(); // the web layer never gets this emitter, so nobody else would remove it
+            throw ex;
         }
         return emitter;
-    }
-
-    private void send(Client c, SseEmitter.SseEventBuilder event) {
-        synchronized (c) {
-            sendLocked(c, event);
-        }
-    }
-
-    private void sendLocked(Client c, SseEmitter.SseEventBuilder event) {
-        if (c.closed) return;
-        try {
-            c.emitter.send(event);
-        } catch (Exception ex) {
-            c.closed = true;
-            clients.remove(c);
-            try {
-                c.emitter.completeWithError(ex);
-            } catch (Exception ignored) {
-                // already gone
-            }
-        }
-    }
-
-    private void close(Client c) {
-        synchronized (c) {
-            c.closed = true;
-            clients.remove(c);
-            try {
-                c.emitter.complete();
-            } catch (Exception ignored) {
-                // already gone
-            }
-        }
     }
 
     // Runs before the web server's graceful shutdown, which would otherwise wait for every open stream
     @EventListener(ContextClosedEvent.class)
     public void closeAllStreams() {
-        for (Client c : clients) close(c);
+        hub.stop();
+    }
+
+    @PreDestroy
+    void stopThreads() {
+        hub.shutdown();
     }
 
     public int connectedCount() {
-        return clients.size();
+        return hub.size();
     }
 
     /** Ids of the users that currently hold an open stream (developer monitoring). */
-    public java.util.Set<Long> connectedUserIds() {
-        java.util.Set<Long> ids = new java.util.HashSet<>();
-        for (Client c : clients) {
-            if (!c.closed && c.viewer.userId() != null) ids.add(c.viewer.userId());
+    public Set<Long> connectedUserIds() {
+        Set<Long> ids = new HashSet<>();
+        for (SseClient c : hub.clients()) {
+            if (c.viewer.userId() != null) ids.add(c.viewer.userId());
         }
         return ids;
     }
 
     // ---- scheduled jobs ---------------------------------------------------------------------
 
-    /** Keeps proxies/mobile connections alive and tells clients the latest version. No database access. */
+    /**
+     * Keeps proxies / mobile connections alive and tells each client the newest version it can see, so events of
+     * other zones cause no catch-up request. No database access.
+     */
     @Scheduled(fixedRate = 25000)
     public void heartbeat() {
-        if (clients.isEmpty()) return;
-        long v = Math.max(lastVersion.get(), 0);
-        String data = "{\"version\":" + v + ",\"at\":\"" + LocalDateTime.now(clock) + "\"}";
-        for (Client c : clients) {
-            send(c, SseEmitter.event().name("HEARTBEAT").data(data));
-        }
+        hub.heartbeat(LocalDateTime.now(clock).toString());
     }
 
-    /** Once a day: drop events older than the retention window. */
+    /**
+     * Once a day: drop events older than the retention window. Always a prefix of the ids (a client behind it gets
+     * RESET) and never the newest event, so the latest version does not fall back to 0 after a quiet week.
+     */
     @Scheduled(cron = "0 5 1 * * *")
     @Transactional
     public void cleanup() {
-        int n = repository.deleteOlderThan(LocalDateTime.now(clock).minusDays(RETENTION_DAYS));
+        long keepFrom = repository.findFirstByCreatedAtGreaterThanEqualOrderByIdAsc(
+                        LocalDateTime.now(clock).minusDays(RETENTION_DAYS))
+                .map(SyncEvent::getId).orElseGet(repository::latestVersion);
+        int n = repository.deleteBefore(keepFrom);
         log.info("sync_events temizlendi: {} kayıt silindi", n);
     }
 }

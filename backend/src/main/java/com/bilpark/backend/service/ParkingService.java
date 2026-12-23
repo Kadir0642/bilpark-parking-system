@@ -46,6 +46,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -250,7 +251,8 @@ public class ParkingService
         newSpot.setForeignPlate(foreignPlate);
         newSpot.setForeignCountryCode(countryCode);
         EntryTime entry = resolveEntryTime(clientEntryTime, LocalDateTime.now(clock));
-        newSpot.setEntryTime(entry.time());
+        // Veritabanı mikrosaniye tutar: yanıt, canlı olay ve sonraki liste okuması aynı değeri taşısın
+        newSpot.setEntryTime(entry.time().truncatedTo(ChronoUnit.MICROS));
 
         // Kaçak borcu
         List<ParkingRecord> unpaidRecords = parkingRecordRepository.findByLicensePlateAndStatus(plate, ParkingStatus.RUNAWAY);
@@ -313,6 +315,8 @@ public class ParkingService
         p.put("foreignPlate", spot.isForeignPlate());
         p.put("foreignCountryCode", spot.getForeignCountryCode());
         p.put("spotId", spot.getId());
+        p.put("accumulatedDebt", spot.getAccumulatedDebt());
+        p.put("spot", spot); // listedeki satırın aynısı: istemci listeyi yeniden okumadan ekler
         changePublisher.zoneEvent(SyncEventType.VEHICLE_ENTERED, zoneIdOf(spot), spot.getStreet(), p);
     }
 
@@ -385,6 +389,7 @@ public class ParkingService
         Map<String, Object> ev = new HashMap<>();
         ev.put("plate", record.getLicensePlate());
         ev.put("recordId", record.getId());
+        ev.put("spotId", spot.getId()); // listeden silinecek satır
         ev.put("zoneId", zoneIdOf(spot));
         ev.put("street", spot.getStreet() != null ? spot.getStreet().name() : null);
         ev.put("fee", fee);
@@ -446,6 +451,7 @@ public class ParkingService
         Map<String, Object> ev = new HashMap<>();
         ev.put("plate", record.getLicensePlate());
         ev.put("recordId", record.getId());
+        ev.put("spotId", spot.getId()); // listeden silinecek satır
         ev.put("zoneId", zoneIdOf(spot));
         ev.put("street", spot.getStreet() != null ? spot.getStreet().name() : null);
         ev.put("debt", debt);
@@ -599,6 +605,7 @@ public class ParkingService
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("plate", record.getLicensePlate());
         ev.put("recordId", record.getId());
+        ev.put("spotId", spot.getId()); // listeden silinecek satır
         ev.put("zoneId", zoneIdOf(spot));
         ev.put("street", spot.getStreet() != null ? spot.getStreet().name() : null);
         changePublisher.zoneEvent(SyncEventType.VEHICLE_CANCELLED, zoneIdOf(spot), spot.getStreet(), ev);
@@ -701,6 +708,31 @@ public class ParkingService
     // --- FİLTRELEME SERVİSLERİ ---
     public List<ParkSpot> getSpotsByStreet(StreetLocation street){
         return withSubscriptionAndDebt(parkSpotRepository.findByStreet(street));
+    }
+
+    /** Araç listesi ve canlı olay sürümü: liste, bu sürüme kadarki bütün olayları yansıtır (X-Sync-Version). */
+    public record SpotSnapshot(List<ParkSpot> spots, long version) {}
+
+    public SpotSnapshot snapshotByStreet(StreetLocation street) {
+        return snapshot(() -> parkSpotRepository.findByStreetWithVersion(street));
+    }
+
+    public SpotSnapshot snapshotOfAll() {
+        return snapshot(parkSpotRepository::findAllWithVersion);
+    }
+
+    // Satırlar ve sürüm tek SQL ifadesinden, yani aynı andan gelir. Boş sonuç sürüm taşımaz: o zaman sürüm ÖNCE,
+    // liste ondan SONRA okunur (ters sırada araya giren giriş ne listede ne de sürümden sonraki olaylarda olurdu).
+    private SpotSnapshot snapshot(Supplier<List<ParkSpotRepository.VersionedSpot>> read) {
+        List<ParkSpotRepository.VersionedSpot> rows = read.get();
+        long version = 0;
+        if (rows.isEmpty()) {
+            version = syncEventRepository.latestVersion();
+            rows = read.get();
+        }
+        if (!rows.isEmpty()) version = rows.get(0).getVersion();
+        List<ParkSpot> spots = rows.stream().map(ParkSpotRepository.VersionedSpot::getSpot).toList();
+        return new SpotSnapshot(withSubscriptionAndDebt(spots), version);
     }
 
     public List<ParkingRecord> getHistoryByLocation(StreetLocation street){
