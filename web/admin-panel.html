@@ -7,11 +7,13 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <!-- CDN dosyaları sabit sürüm + bütünlük özeti (integrity) ile yüklenir; sürüm değişirse özet yeniden hesaplanır.
+         Google Fonts CSS'i tarayıcıya göre değiştiği için özet verilemez. -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" integrity="sha384-t1nt8BQoYMLFN5p42tRAtuAAFQaCQODekUVeKKZrEnEyp4H2R0RHFz0KWpmj7i8g" crossorigin="anonymous">
     <link rel="stylesheet" href="theme.css">
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <!-- async: CDN yavaşsa panel beklemez; grafik, kütüphane gelince çizilir. Excel kütüphanesi düğmeye basılınca iner (loadXlsx). -->
+    <script async src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js" integrity="sha384-dug+JxfBvklEQdJ4AYuBBAIScUz0bVN73xpy273gcAwHjb3qI0fXmuYNaNfdyYJG" crossorigin="anonymous" onload="if (window.renderIncomeChart) renderIncomeChart()"></script>
 
     <style>
         /* Sayfaya özel düzen; renkler theme.css değişkenlerinden gelir */
@@ -217,7 +219,7 @@
                 <div class="card kpi"><div class="kpi-label">Haftalık ciro</div><div class="kpi-value" id="kpiWeekly">₺0,00</div></div>
                 <div class="card kpi"><div class="kpi-label">Aylık ciro</div><div class="kpi-value" id="kpiMonthly">₺0,00</div></div>
                 <div class="card kpi"><div class="kpi-label">Yıllık ciro</div><div class="kpi-value" id="kpiYearly">₺0,00</div></div>
-                <div class="card kpi kpi-danger"><div class="kpi-label">Açık kaçak borcu</div><div class="kpi-value" id="kpiDebt">₺0,00</div><div class="kpi-note" id="kpiDebtNote">0 araç</div></div>
+                <div class="card kpi kpi-danger"><div class="kpi-label">Açık kaçak borcu</div><div class="kpi-value" id="kpiDebt">—</div><div class="kpi-note" id="kpiDebtNote">&nbsp;</div></div>
                 <div class="card kpi"><div class="kpi-label">Aktif personel</div><div class="kpi-value" id="kpiStaff">0</div><div class="kpi-note">açık vardiyada</div></div>
             </div>
             <div class="grid grid-2" style="margin-top:16px;">
@@ -247,7 +249,7 @@
                 <div><h1>Kayıtlar</h1><div class="page-sub">Tüm giriş, çıkış ve ödeme kayıtları</div></div>
                 <div class="toolbar">
                     <span class="live-wrap"><span class="status-pill status-online live-pill"></span><button type="button" class="btn btn-secondary btn-icon btn-refresh" aria-label="Yenile" title="Verileri yenile" onclick="manualRefresh()"><i class="fa-solid fa-rotate" aria-hidden="true"></i></button></span>
-                    <button type="button" class="btn btn-success" onclick="downloadExcel()"><i class="fa-solid fa-file-excel" aria-hidden="true"></i>Excel indir</button>
+                    <button type="button" class="btn btn-success" id="btnExcel" onclick="downloadExcel()"><i class="fa-solid fa-file-excel" aria-hidden="true"></i>Excel (son 100 kayıt)</button>
                 </div>
             </div>
             <div class="tabs" role="tablist" aria-label="Kayıt listeleri" style="margin-top:16px;">
@@ -275,11 +277,12 @@
                         <select id="fMethod" class="select"><option value="">Tümü</option></select>
                     </label>
                     <label class="field">Dönem
-                        <select id="fiscalYearSelect" class="select"><option value="">Tüm kayıtlar</option></select>
+                        <select id="fiscalYearSelect" class="select"><option value="">Son kayıtlar</option></select>
                     </label>
                     <label class="check"><input type="checkbox" id="fHideSub"> Aboneleri gizle</label>
                 </div>
             </div>
+            <div class="alert alert-info" id="recordsNote" role="status" style="margin-top:16px;" hidden></div>
             <div class="card" style="margin-top:16px;">
                 <div class="table-wrap">
                     <table class="table">
@@ -347,7 +350,7 @@
                 </div>
             </div>
             <div class="grid grid-kpi" style="margin-top:16px;">
-                <div class="card kpi kpi-danger"><div class="kpi-label">Açık borç toplamı</div><div class="kpi-value" id="rDebt">₺0,00</div><div class="kpi-note" id="rDebtNote">0 araç</div></div>
+                <div class="card kpi kpi-danger"><div class="kpi-label">Açık borç toplamı</div><div class="kpi-value" id="rDebt">—</div><div class="kpi-note" id="rDebtNote">&nbsp;</div></div>
                 <div class="card kpi"><div class="kpi-label">Bu dönem kaçak</div><div class="kpi-value" id="rCount">0</div><div class="kpi-note" id="rCountNote">listelenen dönem</div></div>
             </div>
             <div class="card" style="margin-top:16px;">
@@ -356,6 +359,13 @@
                         <thead><tr><th>Plaka</th><th>Saha</th><th>Giriş → kaçış</th><th>İşaretleyen</th><th>Durum</th><th class="right">Borç</th></tr></thead>
                         <tbody id="runawayBody"></tbody>
                     </table>
+                </div>
+                <div class="pager" id="rPager" hidden>
+                    <span id="rPagerInfo"></span>
+                    <span class="toolbar">
+                        <button type="button" class="btn btn-secondary" id="rPrev">Önceki</button>
+                        <button type="button" class="btn btn-secondary" id="rNext">Sonraki</button>
+                    </span>
                 </div>
             </div>
         </section>
@@ -562,6 +572,7 @@
             vehicleTypes = map;
             return true;
         } catch (e) {
+            if (e.status === 404) return true; // eski sunucuda uç yok: varsayılan adlar kullanılır
             if (e.name !== 'AuthError') console.error('Araç tipleri alınamadı, varsayılan kullanılıyor:', e);
             return false;
         }
@@ -871,8 +882,13 @@
         });
         if (name === 'genel') renderIncomeChart();
         if (name === 'hesabim') loadMe();
-        if (name === 'kayitlar' && recTab === 'cancelled') loadCancelled();
-        if (sessionReady) pageCall(name, 'onShow'); // açılışta ilk yüklemeyi updateDashboard yapar
+        if (sessionReady) { // açılışta ilk yüklemeyi updateDashboard yapar
+            if (name === 'kayitlar' && recTab === 'cancelled') refreshNow('cancelled');
+            pageCall(name, 'onShow');
+            failed.forEach(n => { if (isActive(n)) retryAt[n] = 0; }); // açılan bölümün başarısız bileşeni beklemez
+            renderLive();
+            schedule(0); // bu bölümde bekleyen (kirli) bileşenler
+        }
     }
     window.addEventListener('hashchange', route);
 
@@ -1094,21 +1110,32 @@
     }
 
     // ---- Canlı durum ----
-    // mode: 'online' | 'reconnecting' | 'offline'
+    // Bağlantı (live.state) ile veri tazeliği ayrıdır. lastGoodTime yalnız veri başarıyla yüklenince ilerler.
+    // mode: 'idle' | 'online' | 'reconnecting' | 'offline'
     function setLive(mode) {
         live.state = mode;
-        if (mode === 'online' && !lastGoodTime) lastGoodTime = new Date();
+        renderLive();
+    }
+    function renderLive() {
+        const stale = [...failed].some(isActive); // ekrandaki bir bileşen güncellenemedi
         const t = lastGoodTime ? lastGoodTime.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '--:--';
+        const warn = '<i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>';
         let cls, html;
-        if (mode === 'online') {
-            cls = 'status-online';
-            html = `<span class="live-dot"></span>Canlı · ${t}`;
-        } else if (mode === 'reconnecting') {
+        if (live.state === 'reconnecting') {
             cls = 'status-offline';
             html = '<i class="fa-solid fa-rotate fa-spin" aria-hidden="true"></i>Yeniden bağlanıyor…';
-        } else {
+        } else if (live.state === 'offline') {
             cls = 'status-danger';
-            html = `<i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>Bağlantı yok · son veri ${t}`;
+            html = `${warn}Bağlantı yok · son veri ${t}`;
+        } else if (stale) {
+            cls = 'status-danger';
+            html = `${warn}Veri güncellenemedi · son ${t}`;
+        } else if (live.state === 'online') {
+            cls = 'status-online';
+            html = `<span class="live-dot"></span>Canlı · ${t}`;
+        } else {
+            cls = 'status-offline';
+            html = lastGoodTime ? `Güncellendi · ${t}` : 'Yükleniyor…';
         }
         document.querySelectorAll('.live-pill').forEach(p => {
             p.className = 'status-pill live-pill ' + cls;
@@ -1152,13 +1179,13 @@
             let res = await fetchWithAuth(`${BASE_URL}/bi/income-by-type/details`);
             if (res.ok) {
                 const list = await res.json();
-                incomeData = (Array.isArray(list) ? list : []).map(x => ({ label: x.displayName || vehicleLabel(x.code), value: Number(x.income) || 0 }));
+                incomeData = (Array.isArray(list) ? list : []).map(x => ({ code: x.code, name: x.displayName, value: Number(x.income) || 0 }));
             } else {
                 // Eski sunucu: ayrıntı ucu yok, ad -> ciro haritasına düş
                 res = await fetchWithAuth(`${BASE_URL}/bi/income-by-type`);
                 if (!res.ok) return false;
                 const map = await res.json();
-                incomeData = Object.keys(map).map(k => ({ label: vehicleLabel(k), value: Number(map[k]) || 0 }));
+                incomeData = Object.keys(map).map(k => ({ code: k, value: Number(map[k]) || 0 }));
             }
             renderIncomeChart();
             return true;
@@ -1179,7 +1206,7 @@
         incomeChart = new Chart(canvas.getContext('2d'), {
             type: 'bar',
             data: {
-                labels: keys.map(k => k.label),
+                labels: keys.map(k => k.name || vehicleLabel(k.code)),
                 datasets: [{
                     label: 'Ciro (₺)',
                     data: keys.map(k => k.value),
@@ -1225,11 +1252,21 @@
     }
 
     // ---- 4. Kayıtlar ----
+    const RECORD_LIMIT = 100; // bi/last-records dönemsiz çağrıda en yeni 100 kaydı döndürür
+    let historyQuery = '';    // ekrandaki kayıtların ait olduğu dönem sorgusu ('' = dönemsiz)
+    let historySeq = 0;
+    const isTruncated = () => !historyQuery && globalHistoryData.length >= RECORD_LIMIT;
+
     async function fetchHistoryTable() {
+        const seq = ++historySeq;
+        const query = selectedPeriodQuery();
         try {
-            const response = await fetchWithAuth(`${BASE_URL}/bi/last-records${selectedPeriodQuery()}`);
+            const response = await fetchWithAuth(`${BASE_URL}/bi/last-records${query}`);
             if (!response.ok) return false;
-            globalHistoryData = await response.json();
+            const list = await response.json();
+            if (seq !== historySeq) return true; // daha yeni bir istek var (dönem değişti): eski yanıt yazılmaz
+            globalHistoryData = list;
+            historyQuery = query;
             refreshFilterOptions();
             renderRecords();
             renderRunaways();
@@ -1303,7 +1340,7 @@
             html += `<tr class="clickable${open ? ' selected' : ''}" data-key="${escapeHtml(key)}" tabindex="0" aria-expanded="${open}">
                 <td>${plateHtml(r.licensePlate, r.foreignPlate === true, r.foreignCountryCode)}</td>
                 <td>${escapeHtml(zoneOf(r))}</td>
-                <td class="col-muted">${vehicleLabel(r.vehicleType)}</td>
+                <td class="col-muted">${escapeHtml(vehicleLabel(r.vehicleType))}</td>
                 <td class="col-muted num">${fmtDateTime(r.entryTime)} → ${r.exitTime ? fmtTime(r.exitTime) : '-'}</td>
                 <td class="num">${dur}</td>
                 <td>${stateCell}</td>
@@ -1322,10 +1359,13 @@
                         </dl>
                         <div>${breakdownHtml(r)}</div>
                     </div>
-                    ${canCancel ? `<div class="toolbar" style="margin-top:8px;"><button type="button" class="btn btn-danger-outline" data-write data-cancel-id="${r.id}"><i class="fa-solid fa-ban" aria-hidden="true"></i>Kaydı iptal et</button><span class="muted" style="font-size:13px;">Gerekçe sorulur; kayıt silinmez.</span></div>` : ''}
+                    ${canCancel ? `<div class="toolbar" style="margin-top:8px;"><button type="button" class="btn btn-danger-outline" data-write data-cancel-id="${escapeHtml(r.id)}"><i class="fa-solid fa-ban" aria-hidden="true"></i>Kaydı iptal et</button><span class="muted" style="font-size:13px;">Gerekçe sorulur; kayıt silinmez.</span></div>` : ''}
                     </td></tr>`;
             }
         });
+        const note = $('recordsNote');
+        note.hidden = !isTruncated();
+        note.textContent = note.hidden ? '' : `Yalnız son ${RECORD_LIMIT} kayıt gösteriliyor; arama ve süzgeçler de yalnız bu kayıtlarda çalışır. Daha eskisi için bir dönem seçin ya da Raporlar sayfasını kullanın.`;
         $('recordsBody').innerHTML = html || '<tr><td colspan="7" class="table-empty">Kayıt bulunamadı.</td></tr>';
         $('pagerInfo').textContent = list.length
             ? `${start + 1}-${start + slice.length} / ${list.length} kayıt · Sayfa ${currentPage} / ${pages}`
@@ -1359,13 +1399,14 @@
                 dlg.close();
                 toast(`${fmtPlate(r.licensePlate)} kaydı iptal edildi.`);
                 expandedKey = null;
-                await Promise.all([fetchHistoryTable(), fetchIncomeKPI()]);
+                markDirty(['debt', 'runaways']);
                 cancelledPage = 0;
-                loadCancelled();
+                await Promise.all([load('history'), load('kpi'), load('cancelled')]);
+                renderLive();
             } catch (err) {
                 if (err.name === 'AuthError') { dlg.close(); return; }
                 setFieldError('cancelReason', 'cancelErr', err.message);
-                if (err.code === 'ALREADY_CANCELLED') fetchHistoryTable();
+                if (err.code === 'ALREADY_CANCELLED') refreshNow('history');
             } finally {
                 ok.disabled = isReadOnly();
             }
@@ -1392,25 +1433,31 @@
         $('tabRecCancelled').setAttribute('aria-selected', String(tab === 'cancelled'));
         $('recAllPane').hidden = tab !== 'all';
         $('recCancelledPane').hidden = tab !== 'cancelled';
-        if (tab === 'cancelled') loadCancelled();
+        if (tab === 'cancelled') refreshNow('cancelled');
     }
     const STATUS_LABELS = { PAID: 'Ödendi', RUNAWAY: 'Kaçak', ACTIVE: 'Sahada (yanlış giriş)' };
+    let cancelledRows = null;
+    function renderCancelled() {
+        const list = cancelledRows;
+        if (!list) return;
+        $('cancelledBody').innerHTML = list.map(r => `<tr>
+            <td>${plateHtml(r.plate, r.foreignPlate === true, r.foreignCountryCode)}</td>
+            <td>${escapeHtml(r.zoneName || streetNames[r.street] || r.street || '-')}</td>
+            <td class="col-muted num">${r.entryTime ? fmtDateTime(r.entryTime) : '-'} → ${r.exitTime ? fmtTime(r.exitTime) : '-'}</td>
+            <td>${escapeHtml(STATUS_LABELS[r.previousStatus] || r.previousStatus || '-')}</td>
+            <td class="right num"><b class="amount-cancelled">${money(r.fee)}</b></td>
+            <td class="num">${escapeHtml(r.cancelledBy || '-')}<div class="muted" style="font-size:13px;">${r.cancelledAt ? escapeHtml(fmtFull(r.cancelledAt)) : ''}</div></td>
+            <td style="min-width:200px;">${escapeHtml(r.cancelReason || '-')}</td>
+        </tr>`).join('') || '<tr><td colspan="7" class="table-empty">İptal edilen kayıt yok.</td></tr>';
+    }
     async function loadCancelled() {
         const q = new URLSearchParams({ page: cancelledPage, size: PAGE_SIZE });
         if ($('cFrom').value) q.set('from', $('cFrom').value);
         if ($('cTo').value) q.set('to', $('cTo').value);
         try {
             const d = await apiJson('GET', `/api/admin/records/cancelled?${q}`);
-            const list = (d && d.content) || [];
-            $('cancelledBody').innerHTML = list.map(r => `<tr>
-                <td>${plateHtml(r.plate, r.foreignPlate === true, r.foreignCountryCode)}</td>
-                <td>${escapeHtml(r.zoneName || streetNames[r.street] || r.street || '-')}</td>
-                <td class="col-muted num">${r.entryTime ? fmtDateTime(r.entryTime) : '-'} → ${r.exitTime ? fmtTime(r.exitTime) : '-'}</td>
-                <td>${escapeHtml(STATUS_LABELS[r.previousStatus] || r.previousStatus || '-')}</td>
-                <td class="right num"><b class="amount-cancelled">${money(r.fee)}</b></td>
-                <td class="num">${escapeHtml(r.cancelledBy || '-')}<div class="muted" style="font-size:13px;">${r.cancelledAt ? escapeHtml(fmtFull(r.cancelledAt)) : ''}</div></td>
-                <td style="min-width:200px;">${escapeHtml(r.cancelReason || '-')}</td>
-            </tr>`).join('') || '<tr><td colspan="7" class="table-empty">İptal edilen kayıt yok.</td></tr>';
+            cancelledRows = (d && d.content) || [];
+            renderCancelled();
             const total = d ? d.totalElements : 0, pages = Math.max(1, d ? d.totalPages : 1);
             $('cPagerInfo').textContent = total ? `${total} kayıt · Sayfa ${cancelledPage + 1} / ${pages}` : '0 kayıt';
             $('cPrev').disabled = cancelledPage <= 0;
@@ -1419,25 +1466,75 @@
             if (!$('cFrom').value && !$('cTo').value) { badge.textContent = total; badge.hidden = !total; }
             return true;
         } catch (e) {
-            if (e.name !== 'AuthError') $('cancelledBody').innerHTML = `<tr><td colspan="7" class="table-empty">${escapeHtml(e.message)}</td></tr>`;
+            cancelledRows = null;
+                if (e.name !== 'AuthError') $('cancelledBody').innerHTML = `<tr><td colspan="7" class="table-empty">${escapeHtml(e.message)}</td></tr>`;
             return false;
         }
     }
 
     // ---- 5. Kaçaklar ----
+    // Açık borç toplamı ve liste sunucudan gelir (bütün kayıtlardan). Uç yoksa (eski sunucu, 404) eldeki
+    // kayıtlardan hesaplanır ve sınırlı olduğu yazılır.
+    const RUNAWAY_PAGE_SIZE = 200;
+    let debtApi = null;      // null: henüz bilinmiyor · true: sunucu ucu var · false: yok (404)
+    let openDebt = null;     // { total, count }
+    let openList = null;     // uçtan gelen açık kaçak sayfası
+    let runawayPage = 0, runawayPages = 1;
+
+    // size: kart için 1 (yalnız toplam), liste için sayfa boyu
+    async function requestOpenRunaways(page, size) {
+        try {
+            const res = await fetchWithAuth(`${CONFIG.BASE_URL}/api/admin/runaways/open?page=${page}&size=${size}`);
+            if (res.status === 404) {
+                debtApi = false; openDebt = null; openList = null;
+                renderRunaways();
+                return true;
+            }
+            if (!res.ok) return false;
+            const d = await res.json();
+            debtApi = true;
+            openDebt = { total: Number(d.totalDebt) || 0, count: Number(d.totalElements) || 0 };
+            if (size > 1) {
+                openList = d.content || [];
+                runawayPages = Math.max(1, Number(d.totalPages) || 1);
+                if (runawayPage > runawayPages - 1) { // borç azaldı, bulunduğumuz sayfa kalmadı
+                    runawayPage = runawayPages - 1;
+                    return requestOpenRunaways(runawayPage, size);
+                }
+            }
+            renderRunaways();
+            return true;
+        } catch (error) { console.error('Açık kaçak verisi hatası:', error); return false; }
+    }
+    // Uç yoksa borç eldeki kayıtlardan hesaplanır: tazelemek için kayıtlar çekilir
+    function fetchDebt() { return debtApi === false ? fetchHistoryTable() : requestOpenRunaways(0, 1); }
+    function fetchRunaways() { return debtApi === false ? fetchHistoryTable() : requestOpenRunaways(runawayPage, RUNAWAY_PAGE_SIZE); }
+
     function renderRunaways() {
         const all = globalHistoryData.filter(r => r.status === 'RUNAWAY');
-        const open = all.filter(r => !r.debtPaid);
-        const debt = open.reduce((s, r) => s + (r.fee || 0), 0);
-        $('kpiDebt').textContent = money(debt);
-        $('kpiDebtNote').textContent = `${open.length} araç`;
-        $('rDebt').textContent = money(debt);
-        $('rDebtNote').textContent = `${open.length} araç`;
         $('rCount').textContent = all.length;
+        $('rCountNote').textContent = historyQuery ? 'seçili dönemde' : (isTruncated() ? `son ${RECORD_LIMIT} kayıt içinde` : 'tüm kayıtlarda');
 
+        let list = null;
+        if (debtApi === false) {
+            const open = all.filter(r => !r.debtPaid);
+            const limit = historyQuery ? 'yalnız seçili dönem' : `yalnız son ${RECORD_LIMIT} kayıt`;
+            setDebtCards(open.reduce((s, r) => s + (r.fee || 0), 0), `${open.length} araç · ${limit}`);
+            list = all;
+        } else if (openDebt) {
+            setDebtCards(openDebt.total, `${openDebt.count} araç · tüm kayıtlar`);
+            list = openList;
+        }
+
+        const pager = $('rPager');
+        pager.hidden = !(debtApi && openDebt && runawayPages > 1);
+        $('rPagerInfo').textContent = pager.hidden ? '' : `${openDebt.count} açık kaçak · Sayfa ${runawayPage + 1} / ${runawayPages} (arama bu sayfada)`;
+        $('rPrev').disabled = runawayPage <= 0;
+        $('rNext').disabled = runawayPage >= runawayPages - 1;
+
+        if (!list) return; // henüz yüklenmedi
         const q = $('rPlate').value.trim().replace(/\s+/g, '').toUpperCase();
-        const list = all.filter(r => !q || String(r.licensePlate || '').replace(/\s+/g, '').toUpperCase().includes(q));
-        $('runawayBody').innerHTML = list.map(r => `<tr>
+        $('runawayBody').innerHTML = list.filter(r => !q || String(r.licensePlate || '').replace(/\s+/g, '').toUpperCase().includes(q)).map(r => `<tr>
             <td>${plateHtml(r.licensePlate, r.foreignPlate === true, r.foreignCountryCode)}</td>
             <td>${escapeHtml(zoneOf(r))}</td>
             <td class="col-muted num">${fmtDateTime(r.entryTime)} → ${r.exitTime ? fmtTime(r.exitTime) : '-'}</td>
@@ -1446,6 +1543,10 @@
             <td class="right num"><b>${money(r.fee)}</b></td>
         </tr>`).join('') || '<tr><td colspan="6" class="table-empty">Kaçak kaydı bulunamadı.</td></tr>';
     }
+    function setDebtCards(total, note) {
+        ['kpiDebt', 'rDebt'].forEach(id => { $(id).textContent = money(total); });
+        ['kpiDebtNote', 'rDebtNote'].forEach(id => { $(id).textContent = note; });
+    }
 
     // ---- 6. Vardiyalar ----
     async function fetchShifts() {
@@ -1453,17 +1554,19 @@
             const res = await fetchWithAuth(`${BASE_URL}/bi/shifts`);
             if (!res.ok) return false;
             shiftsData = await res.json();
-            $('kpiStaff').textContent = shiftsData.length;
-
-            $('miniShiftBody').innerHTML = shiftsData.map(s => `<tr>
-                <td>${escapeHtml(s.username)}</td>
-                <td>${escapeHtml(s.zoneName || streetNames[s.street] || '-')}</td>
-                <td class="num">${s.startTime || s.lastLogin ? fmtTime(s.startTime || s.lastLogin) : '-'}</td>
-                <td class="num">${fmtMinutes(s.activeMinutes)}</td>
-                <td class="right num"><b>${money(s.revenue)}</b></td>
-            </tr>`).join('') || '<tr><td colspan="5" class="table-empty">Aktif personel bulunamadı.</td></tr>';
+            renderShifts();
             return true;
         } catch (error) { console.error("Vardiya verisi hatası:", error); return false; }
+    }
+    function renderShifts() {
+        $('kpiStaff').textContent = shiftsData.length;
+        $('miniShiftBody').innerHTML = shiftsData.map(s => `<tr>
+            <td>${escapeHtml(s.username)}</td>
+            <td>${escapeHtml(s.zoneName || streetNames[s.street] || '-')}</td>
+            <td class="num">${s.startTime || s.lastLogin ? fmtTime(s.startTime || s.lastLogin) : '-'}</td>
+            <td class="num">${fmtMinutes(s.activeMinutes)}</td>
+            <td class="right num"><b>${money(s.revenue)}</b></td>
+        </tr>`).join('') || '<tr><td colspan="5" class="table-empty">Aktif personel bulunamadı.</td></tr>';
     }
 
     // ---- 7. Dönemler ----
@@ -1478,7 +1581,7 @@
             const signature = JSON.stringify(years.map(y => [y.id, y.label, y.startDate, y.endDate, !!y.active, !!y.archived]));
             if (select.dataset.signature === signature) return true;
             const previous = select.value;
-            select.innerHTML = '<option value="">Tüm kayıtlar</option>';
+            select.innerHTML = '<option value="">Son kayıtlar</option>';
             years.forEach(y => {
                 const opt = document.createElement("option");
                 opt.value = y.id;
@@ -1493,6 +1596,7 @@
             select.dataset.signature = signature;
             if (previous && Array.from(select.options).some(o => o.value === previous)) select.value = previous;
             updateArchiveButton();
+            updateExcelButton();
             return true;
         } catch (error) { console.error("Dönem verisi hatası:", error); return false; }
     }
@@ -1511,39 +1615,84 @@
         }
     }
 
-    function fetchHistory() {
-        fetchIncomeKPI();
-        fetchHistoryTable();
+    // ---- 8. Excel ----
+    // Dönem seçiliyse sunucunun kayıt raporu indirilir (en çok 366 gün). Seçili değilse ekrandaki son kayıtlardan
+    // tarayıcıda üretilir; bunun için gereken kütüphane ancak o zaman indirilir.
+    const REPORT_MAX_DAYS = 366;
+    const XLSX_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+    const XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
+    let xlsxLoading = null;
+    function loadXlsx() {
+        if (window.XLSX) return Promise.resolve(true);
+        if (!xlsxLoading) xlsxLoading = new Promise(resolve => {
+            const script = document.createElement('script');
+            const fail = () => { script.remove(); xlsxLoading = null; resolve(false); };
+            const timer = setTimeout(fail, 30000);
+            script.src = XLSX_SRC;
+            script.integrity = XLSX_SRI;
+            script.crossOrigin = 'anonymous';
+            script.onload = () => { clearTimeout(timer); resolve(true); };
+            script.onerror = () => { clearTimeout(timer); fail(); };
+            document.head.appendChild(script);
+        });
+        return xlsxLoading;
     }
 
-    // ---- 8. Excel ----
-    function downloadExcel() {
-        if (!globalHistoryData || globalHistoryData.length === 0) {
+    function selectedPeriod() {
+        const select = $('fiscalYearSelect');
+        const o = select && select.value ? select.selectedOptions[0] : null;
+        return o ? { start: o.dataset.start, end: o.dataset.end } : null;
+    }
+    function periodTooLong(p) {
+        return !!p && (Date.parse(p.end) - Date.parse(p.start)) / 86400000 > REPORT_MAX_DAYS;
+    }
+
+    const EXCEL_ICON = '<i class="fa-solid fa-file-excel" aria-hidden="true"></i>';
+    let excelBusy = false;
+    function updateExcelButton() {
+        if (excelBusy) return;
+        const btn = $('btnExcel');
+        btn.disabled = false;
+        btn.innerHTML = EXCEL_ICON + (selectedPeriod() ? 'Excel indir (dönem raporu)' : `Excel (son ${RECORD_LIMIT} kayıt)`);
+    }
+
+    // Başarıda true. Rapor hazırlanırken düğme kapalıdır; sunucu meşgulse (REPORT_BUSY) süre dolana dek kapalı kalır.
+    async function downloadPeriodReport(p) {
+        if (periodTooLong(p)) {
+            toast(`Seçili dönem ${REPORT_MAX_DAYS} günden uzun; rapor en çok ${REPORT_MAX_DAYS} günlük hazırlanır. Raporlar sayfasından parça parça indirin.`, true);
+            return false;
+        }
+        if (excelBusy) return false;
+        const btn = $('btnExcel');
+        excelBusy = true;
+        btn.disabled = true;
+        btn.textContent = 'Hazırlanıyor…';
+        let wait = 0;
+        const ok = await downloadFile(`/api/admin/reports/records?from=${encodeURIComponent(p.start)}&to=${encodeURIComponent(p.end)}&format=xlsx`,
+            `kayitlar-${p.start}_${p.end}.xlsx`, sec => { wait = sec; });
+        const release = () => {
+            if (wait > 0) { btn.textContent = `${wait--} sn sonra tekrar`; setTimeout(release, 1000); return; }
+            excelBusy = false;
+            updateExcelButton();
+        };
+        release();
+        return ok;
+    }
+
+    async function downloadExcel() {
+        const period = selectedPeriod();
+        if (period) return downloadPeriodReport(period);
+
+        if (!globalHistoryData || globalHistoryData.length === 0 || historyQuery) {
             toast("İndirilecek veri yok. Verilerin yüklendiğinden emin olun.", true);
             return false;
         }
-
-        let filteredData = globalHistoryData;
-        const select = $("fiscalYearSelect");
-        if (select.value && select.selectedOptions[0]) {
-            // Bitiş günü DAHİL: [start 00:00, end+1 gün 00:00) — hepsi yerel saatle
-            const [sy, sm, sd] = select.selectedOptions[0].dataset.start.split('-').map(Number);
-            const [ey, em, ed] = select.selectedOptions[0].dataset.end.split('-').map(Number);
-            const startDate = new Date(sy, sm - 1, sd);
-            const endExclusive = new Date(ey, em - 1, ed + 1);
-
-            filteredData = globalHistoryData.filter(r => {
-                const entryDate = new Date(r.entryTime);
-                return entryDate >= startDate && entryDate < endExclusive;
-            });
-
-            if (filteredData.length === 0) {
-                toast("Seçilen döneme ait veri bulunamadı.", true);
-                return false;
-            }
+        if (!(await loadXlsx())) {
+            toast('Excel kütüphanesi indirilemedi. İnternet bağlantınızı kontrol edip tekrar deneyin.', true);
+            return false;
         }
 
-        const excelData = filteredData.map(r => ({
+        const excelData = globalHistoryData.map(r => ({
             "Plaka": r.licensePlate,
             "Cadde": streetNames[r.street] || r.street,
             "Saha": zoneOf(r),
@@ -1562,9 +1711,8 @@
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, worksheet, "BilPark Verileri");
 
-        const fileName = select.value ? `BilPark_Rapor_${select.options[select.selectedIndex].text.split(' ')[0]}.xlsx` : "BilPark_Rapor_Tumu.xlsx";
-        XLSX.writeFile(workbook, fileName);
-        toast(`Excel dosyası indirildi (${filteredData.length} kayıt).`);
+        XLSX.writeFile(workbook, isTruncated() ? `BilPark_Rapor_Son_${RECORD_LIMIT}.xlsx` : "BilPark_Rapor_Tumu.xlsx");
+        toast(`Excel dosyası indirildi (${globalHistoryData.length} kayıt${isTruncated() ? ', yalnız son ' + RECORD_LIMIT : ''}).`);
         return true;
     }
 
@@ -1660,16 +1808,24 @@
         const opt = select.selectedOptions[0];
         if (opt.dataset.archived === "true") { toast("Bu dönem zaten arşivlenmiş.", true); return; }
 
+        const period = selectedPeriod();
+        const tooLong = periodTooLong(period);
         const ok = await confirmDialog({
             title: 'Dönemi kapat ve arşivle',
-            message: 'Seçili dönemdeki kayıtlar Excel olarak indirilecek ve dönem arşivlendi olarak işaretlenecek. Kayıtlar silinmez, veritabanında saklanmaya devam eder.',
+            message: (tooLong
+                ? `Dönem ${REPORT_MAX_DAYS} günden uzun olduğu için Excel kendiliğinden indirilmeyecek; Raporlar sayfasından parça parça indirebilirsiniz. Dönem arşivlendi olarak işaretlenecek.`
+                : 'Seçili dönemdeki kayıtlar Excel olarak indirilecek ve dönem arşivlendi olarak işaretlenecek.')
+                + ' Kayıtlar silinmez, veritabanında saklanmaya devam eder.',
             confirmLabel: 'Arşivle',
             danger: true,
             typedText: opt.dataset.label
         });
         if (!ok) return;
 
-        downloadExcel();
+        if (!tooLong && !(await downloadPeriodReport(period))) {
+            toast('Excel indirilemediği için dönem arşivlenmedi. Biraz sonra tekrar deneyin.', true);
+            return;
+        }
 
         try {
             const res = await fetchWithAuth(`${CONFIG.BASE_URL}/api/admin/fiscal-years/${select.value}/archive`, {
@@ -1708,6 +1864,7 @@
             await handleApiResponse(res, "Dönem silindi.", () => {
                 select.value = "";
                 select.dataset.signature = "";
+                updateExcelButton();
                 updateDashboard();
             });
         } catch (error) {
@@ -1717,35 +1874,27 @@
     }
 
     // ---- Yenileme ----
-    async function updateDashboard() {
+    // Bütün bileşenleri bir kez yükler; hepsi başarılıysa true. ready: cadde/araç tipi adları (sayfa modüllerinden önce beklenir).
+    async function updateDashboard(ready) {
         if (currentRole() === 'DEVELOPER') {
             // Geliştirici operasyonel verilere erişemez: yalnızca lisans ve kendi sayfası
-            await Promise.all([loadLicense(), loadMe()]);
+            const results = await Promise.all([loadLicense(), loadMe()]);
             if (currentSection) pageCall(currentSection, 'onShow');
-            return;
+            return results.every(Boolean);
         }
-        try {
-            const results = await Promise.all([
-                fetchActiveSpots(),
-                fetchBICharts(),
-                fetchIncomeKPI(),
-                fetchFiscalYears(),
-                fetchHistoryTable(),
-                fetchShifts(),
-                loadTariffs(),
-                loadLicense(),
-                loadCancelled()
-            ]);
-            if (currentSection) pageCall(currentSection, 'onShow');
-            if (results.every(Boolean)) {
-                lastGoodTime = new Date();
-                if (live.state !== 'reconnecting' && live.state !== 'offline') setLive('online');
-            } else if (live.state === 'idle' || live.state === 'online') {
-                setLive('offline');
-            }
-        } catch (e) {
-            if (e.name !== 'AuthError') setLive('offline');
-        }
+        const gen = live.gen;
+        // Açık kaçaklar: liste yalnız Kaçaklar açıkken çekilir, yoksa yalnız toplam
+        const onList = currentSection === 'kacaklar';
+        markDirty([onList ? 'debt' : 'runaways']);
+        const results = await Promise.all(['spots', 'charts', 'kpi', 'fiscal', 'history', 'shifts', 'tariffs', 'license', 'cancelled',
+            onList ? 'runaways' : 'debt'].map(load));
+        await ready;
+        if (gen !== live.gen) return false;
+        if (debtApi === false) ['debt', 'runaways'].forEach(n => dirty.delete(n)); // uç yok: borç kayıtlarla geldi
+        if (currentSection) pageCall(currentSection, 'onShow');
+        if (results.some(Boolean)) noteFreshness(); else renderLive();
+        schedule();
+        return results.every(Boolean);
     }
 
     // ---- 10. API yardımcıları (JSON gövde + {error, code} çözümleme) ----
@@ -1868,7 +2017,7 @@
                 <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
                 <div class="alert alert-info"><b>${escapeHtml(fmtFull(up.effectiveFrom))}</b> tarihinde otomatik yürürlüğe girecek.</div>
                 ${tariffGrid(up)}
-                ${up.id != null ? `<div><button type="button" class="btn btn-danger-outline" data-write data-act="cancel" data-id="${up.id}" data-kind="SCHEDULED"><i class="fa-solid fa-ban" aria-hidden="true"></i>Zamanlamayı iptal et</button></div>` : ''}
+                ${up.id != null ? `<div><button type="button" class="btn btn-danger-outline" data-write data-act="cancel" data-id="${escapeHtml(up.id)}" data-kind="SCHEDULED"><i class="fa-solid fa-ban" aria-hidden="true"></i>Zamanlamayı iptal et</button></div>` : ''}
                 </div>`;
         } else {
             box.hidden = true;
@@ -1880,13 +2029,13 @@
         const rows = tariffList.map(t => {
             const acts = [];
             if (t.status === 'DRAFT') {
-                acts.push(`<button type="button" class="btn btn-secondary" data-act="continue" data-id="${t.id}">Devam et</button>`);
-                acts.push(`<button type="button" class="btn btn-danger-outline" data-write data-act="cancel" data-id="${t.id}" data-kind="DRAFT">Sil</button>`);
+                acts.push(`<button type="button" class="btn btn-secondary" data-act="continue" data-id="${escapeHtml(t.id)}">Devam et</button>`);
+                acts.push(`<button type="button" class="btn btn-danger-outline" data-write data-act="cancel" data-id="${escapeHtml(t.id)}" data-kind="DRAFT">Sil</button>`);
             } else if (t.status === 'SCHEDULED') {
-                acts.push(`<button type="button" class="btn btn-danger-outline" data-write data-act="cancel" data-id="${t.id}" data-kind="SCHEDULED">İptal et</button>`);
+                acts.push(`<button type="button" class="btn btn-danger-outline" data-write data-act="cancel" data-id="${escapeHtml(t.id)}" data-kind="SCHEDULED">İptal et</button>`);
             }
             return `<tr>
-                <td class="num"><b>#${t.id}</b></td>
+                <td class="num"><b>#${escapeHtml(t.id)}</b></td>
                 <td>${statusBadge(t.status)}</td>
                 <td class="num vt-price">${tariffTypes(t).filter(v => v.enabled).map(v => `<div>${escapeHtml(typeName(v))} ${money(v.firstHour)} / ${money(v.extraHour)}</div>`).join('') || '-'}</td>
                 <td class="num">${escapeHtml(paidRange(t))}</td>
@@ -2012,7 +2161,7 @@
         if (!segs.length) return '<span class="muted">Döküm yok.</span>';
         return '<ul class="seg-list">' + segs.map(s => {
             const day = `${String(s.date).slice(8, 10)}.${String(s.date).slice(5, 7)}`;
-            return `<li><span class="num">${day} ${hhmm(s.start)}–${endLabel(s.start, s.end)}</span> <span class="badge ${s.paid ? 'badge-primary' : 'badge-neutral'}">${s.paid ? 'Ücretli' : 'Ücretsiz'}</span> <span class="muted num">${fmtMinutes(s.minutes)}</span></li>`;
+            return `<li><span class="num">${escapeHtml(day)} ${escapeHtml(hhmm(s.start))}–${escapeHtml(endLabel(s.start, s.end))}</span> <span class="badge ${s.paid ? 'badge-primary' : 'badge-neutral'}">${s.paid ? 'Ücretli' : 'Ücretsiz'}</span> <span class="muted num">${fmtMinutes(s.minutes)}</span></li>`;
         }).join('') + '</ul>';
     }
 
@@ -2303,7 +2452,11 @@
         closeStream();
         clearTimeout(live.reconnect); live.reconnect = null;
         clearTimeout(live.vehicleTimer); live.vehicleTimer = null;
-        dirty.clear(); needCatchUp = false;
+        [dirty, failed, inflight].forEach(x => x.clear());
+        [fails, retryAt, lastRun].forEach(o => Object.keys(o).forEach(k => delete o[k]));
+        needCatchUp = false;
+        lastGoodTime = null;
+        debtApi = null; openDebt = null; openList = null; runawayPage = 0; runawayPages = 1;
         live.state = 'idle';
     }
     function closeStream() {
@@ -2332,27 +2485,44 @@
             if (gen === live.gen) sessionReady = true;
             return;
         }
+        renderLive();
         try {
-            await syncVersion();
-            await loadStreets();
-            await loadVehicleTypes();
-            await updateDashboard();
+            await syncVersion(); // önce ve tek başına: sürüm veriden önce alınır ki aradaki olay kaçmasın
+            const names = Promise.all([loadStreets(), loadVehicleTypes()]).then(renderNamed);
+            await updateDashboard(names);
         } catch (e) { return; }
         if (gen !== live.gen || live.stopped) return;
         sessionReady = true;
+        schedule();
         liveConnect();
     }
+    // Cadde ve araç tipi adları veriden sonra gelebilir: adları kullanan çizimler yinelenir
+    function renderNamed() {
+        renderSpots();
+        refreshFilterOptions();
+        renderRecords();
+        renderRunaways();
+        renderShifts();
+        renderCancelled();
+        renderIncomeChart();
+    }
 
+    // true: hepsi yenilendi · false: bir kısmı alınamadı · null: oturum kapandı
     async function fullReload() {
-        try { await syncVersion(); } catch (e) { return; }
-        await loadVehicleTypes();
-        await updateDashboard();
+        const gen = live.gen;
+        try { await syncVersion(); } catch (e) { return null; }
+        debtApi = null; // sunucu güncellenmiş olabilir: ucu yeniden dene
+        const types = loadVehicleTypes();
+        const ok = await updateDashboard(types.then(renderNamed));
+        const typesOk = await types;
+        return gen !== live.gen ? null : ok && typesOk;
     }
     async function manualRefresh() {
         document.querySelectorAll('.btn-refresh').forEach(b => { b.disabled = true; });
-        await fullReload();
+        const ok = await fullReload();
         document.querySelectorAll('.btn-refresh').forEach(b => { b.disabled = false; });
-        toast('Veriler yenilendi.');
+        if (ok === true) toast('Veriler yenilendi.');
+        else if (ok === false) toast('Veriler tam yenilenemedi; yeniden denenecek.', true);
     }
 
     function armWatchdog() {
@@ -2400,8 +2570,7 @@
     function onFrame(name, ev) {
         armWatchdog();
         live.retry = 0; live.fails = 0;
-        lastGoodTime = new Date();
-        setLive('online');
+        setLive('online'); // bağlantı canlı; verinin zamanı yalnız veri yüklenince ilerler
         let d = {};
         try { d = ev.data ? JSON.parse(ev.data) : {}; } catch (e) { return; }
         if (name === 'HELLO') {
@@ -2423,21 +2592,24 @@
         }
         const p = d.payload || {};
         switch (d.type) {
-            case 'VEHICLE_ENTERED': // giriş gelir üretmez: gelir bileşenleri çekilmez
-                scheduleVehicleRefresh(['spots', 'history', 'shifts']);
+            case 'VEHICLE_ENTERED': // giriş gelir üretmez, borç doğurmaz
+                onVehicleChange(['spots', 'history', 'shifts']);
                 break;
-            case 'VEHICLE_EXITED':
+            case 'VEHICLE_EXITED': // çıkış açık kaçak borcunu değiştirmez
+                onVehicleChange(['spots', 'charts', 'kpi', 'history', 'shifts']);
+                break;
             case 'VEHICLE_RUNAWAY':
-                scheduleVehicleRefresh();
+            case 'VEHICLE_CANCELLED':
+                onVehicleChange(['spots', 'charts', 'kpi', 'history', 'shifts', 'debt', 'runaways']);
                 break;
             case 'TARIFF_UPDATED':
                 if (hasTariff(p)) { tariffCurrent = p; renderTariffCards(); }
-                loadVehicleTypes().then(() => { renderRecords(); fetchBICharts(); });
-                loadTariffs();
+                loadVehicleTypes().then(() => { renderNamed(); markDirty(['charts']); schedule(); });
+                markDirty(['tariffs']); schedule();
                 break;
             case 'VEHICLE_TYPES_UPDATED':
-                loadVehicleTypes().then(() => { renderRecords(); renderTariffCards(); renderTariffHistory(); fetchBICharts(); });
-                loadTariffs();
+                loadVehicleTypes().then(() => { renderNamed(); renderTariffCards(); renderTariffHistory(); markDirty(['charts']); schedule(); });
+                markDirty(['tariffs']); schedule();
                 break;
             case 'USER_DEACTIVATED': {
                 const mine = (live.userId != null && (p.userId === live.userId || d.targetUserId === live.userId))
@@ -2449,15 +2621,11 @@
                 }
                 break;
             }
-            case 'VEHICLE_CANCELLED':
-                scheduleVehicleRefresh();
-                break;
             case 'RECORD_CANCELLED':
-                scheduleVehicleRefresh();
-                loadCancelled();
+                onVehicleChange(['spots', 'charts', 'kpi', 'history', 'shifts', 'debt', 'runaways', 'cancelled']);
                 break;
             case 'LICENSE_UPDATED':
-                loadLicense();
+                refreshNow('license');
                 break;
         }
         pagesBroadcast('onEvent', d.type, p, d);
@@ -2482,31 +2650,120 @@
         live.catching = false;
     }
 
-    // Araç olayları toplanır: bileşen başına en çok ~4 sn'de bir tazelenir, yalnızca etkilenen bileşenler çekilir
-    // (filtre, sayfa, açık satır korunur). Sekme gizliyken istek atılmaz; görünür olunca bir kez tazelenir.
+    // ---- Tazeleme motoru ----
+    // Yalnız açık bölümün bileşenleri çekilir; diğerleri "kirli" kalır ve bölümleri açılınca tazelenir.
+    // Araç olayları toplanır: araç listesi ve borç en çok ~4 sn'de bir, ağır özetler (ciro, grafik, vardiya) en çok
+    // 30 sn'de bir. Başarısız bileşen kirli kalır ve 2, 4, 8, 16, 30 sn aralıkla yeniden denenir. Gizli sekmede istek yok.
     const REFRESH_WINDOW_MS = 4000;
-    const WIDGET_FETCH = { spots: fetchActiveSpots, charts: fetchBICharts, kpi: fetchIncomeKPI, history: fetchHistoryTable, shifts: fetchShifts };
-    const dirty = new Set();
-    let lastRefresh = 0, needCatchUp = false;
+    const HEAVY_WINDOW_MS = 30000;
+    const RETRY_MAX_MS = 30000;
+    const WIDGETS = { // sections: null -> her bölümde
+        spots: { fetch: fetchActiveSpots, sections: ['genel'] },
+        charts: { fetch: fetchBICharts, sections: ['genel'], heavy: true },
+        kpi: { fetch: fetchIncomeKPI, sections: ['genel'], heavy: true },
+        shifts: { fetch: fetchShifts, sections: ['genel'], heavy: true },
+        debt: { fetch: fetchDebt, sections: ['genel'] },
+        runaways: { fetch: fetchRunaways, sections: ['kacaklar'] },
+        history: { fetch: fetchHistoryTable, sections: ['kayitlar', 'kacaklar'] },
+        cancelled: { fetch: loadCancelled, sections: ['kayitlar'] },
+        fiscal: { fetch: fetchFiscalYears, sections: ['kayitlar'] },
+        tariffs: { fetch: loadTariffs, sections: ['tarife'] },
+        license: { fetch: loadLicense, sections: null }
+    };
+    const dirty = new Set(), failed = new Set(), inflight = new Set();
+    const fails = {}, retryAt = {}, lastRun = {}, loadSeq = {};
+    let timerAt = 0, needCatchUp = false;
     const tabHidden = () => document.visibilityState === 'hidden';
 
-    function scheduleVehicleRefresh(widgets) {
-        (widgets || Object.keys(WIDGET_FETCH)).forEach(w => dirty.add(w));
-        if (live.vehicleTimer || tabHidden()) return;
-        const wait = Math.max(800, lastRefresh + REFRESH_WINDOW_MS - Date.now());
-        live.vehicleTimer = setTimeout(runRefresh, wait);
+    function isActive(name) { const s = WIDGETS[name].sections; return !s || s.includes(currentSection); }
+    function periodIncludesToday(p) {
+        const d = new Date(), today = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+        return p.start <= today && today <= p.end;
+    }
+    function interval(name) {
+        // Seçili dönem bütün olarak çekildiği için kayıtlar da ağır sayılır
+        return WIDGETS[name].heavy || (name === 'history' && selectedPeriod()) ? HEAVY_WINDOW_MS : REFRESH_WINDOW_MS;
+    }
+    function dueAt(name) { return failed.has(name) ? retryAt[name] : (lastRun[name] || 0) + interval(name); }
+    function markDirty(names) { names.forEach(n => dirty.add(n)); }
+
+    function onVehicleChange(names) {
+        const period = selectedPeriod();
+        markDirty(names.filter(n => {
+            // Bugünü içermeyen dönem canlı olaylarla değişmez: yeniden çekilmez
+            if (n === 'history') return !period || periodIncludesToday(period);
+            // Uç yoksa borç kayıtlardan hesaplanır; dönem seçiliyken kayıtlar yalnız Kayıtlar/Kaçaklar açıkken çekilir
+            if (debtApi === false && (n === 'runaways' || n === 'debt')) return n === 'debt' && !period;
+            return true;
+        }));
+        schedule();
+    }
+
+    // Bir bileşeni çeker ve sonucu kaydeder; başarıda true
+    async function load(name) {
+        const gen = live.gen;
+        const seq = loadSeq[name] = (loadSeq[name] || 0) + 1;
+        dirty.delete(name);
+        inflight.add(name);
+        let ok = false;
+        try { ok = await WIDGETS[name].fetch() !== false; } catch (e) { console.error(name + ' yenilenemedi:', e); }
+        // Oturum değiştiyse ya da aynı bileşen için daha yeni bir istek varsa bu sonuç kaydedilmez
+        if (gen !== live.gen || seq !== loadSeq[name]) return ok;
+        inflight.delete(name);
+        if (ok) {
+            failed.delete(name); delete fails[name];
+        } else {
+            fails[name] = (fails[name] || 0) + 1;
+            retryAt[name] = Date.now() + Math.min(RETRY_MAX_MS, 1000 * Math.pow(2, fails[name]));
+            failed.add(name); dirty.add(name);
+        }
+        return ok;
+    }
+    function noteFreshness() {
+        if (![...failed].some(isActive)) lastGoodTime = new Date();
+        renderLive();
+    }
+    // Kullanıcı eylemiyle tek bileşen: beklemeden çek
+    async function refreshNow(name) {
+        const ok = await load(name);
+        if (ok) noteFreshness(); else renderLive();
+        schedule();
+    }
+
+    // Sıradaki tazeleme zamanını kurar; daha erken kurulmuş bir zamanlayıcı ertelenmez
+    function schedule(minWait = 800) {
+        if (live.stopped || !sessionReady || tabHidden()) return;
+        const names = [...dirty].filter(n => isActive(n) && !inflight.has(n));
+        if (!names.length) return;
+        const at = Math.max(Date.now() + minWait, Math.min(...names.map(dueAt)));
+        if (live.vehicleTimer && timerAt <= at) return;
+        clearTimeout(live.vehicleTimer);
+        timerAt = at;
+        live.vehicleTimer = setTimeout(runRefresh, at - Date.now());
     }
     async function runRefresh() {
         live.vehicleTimer = null;
-        if (live.stopped || tabHidden() || !dirty.size) return;
-        const names = [...dirty]; dirty.clear();
-        lastRefresh = Date.now();
-        await Promise.all(names.map(n => WIDGET_FETCH[n]()));
+        if (live.stopped || tabHidden()) return;
+        const now = Date.now();
+        let names = [...dirty].filter(n => isActive(n) && !inflight.has(n) && dueAt(n) <= now + 100);
+        // Uç yoksa borç kayıtlarla birlikte gelir: iki kez çekme
+        if (debtApi === false && names.includes('history')) {
+            ['debt', 'runaways'].forEach(n => { dirty.delete(n); failed.delete(n); });
+            names = names.filter(n => n !== 'debt' && n !== 'runaways');
+        }
+        if (names.length) {
+            names.forEach(n => { lastRun[n] = now; });
+            const gen = live.gen;
+            const results = await Promise.all(names.map(load));
+            if (gen !== live.gen) return;
+            if (results.some(Boolean)) noteFreshness(); else renderLive();
+        }
+        schedule();
     }
     document.addEventListener('visibilitychange', () => {
         if (tabHidden() || live.stopped || !sessionReady) return;
         if (needCatchUp) { needCatchUp = false; catchUp(); }
-        if (dirty.size && !live.vehicleTimer) live.vehicleTimer = setTimeout(runRefresh, 0);
+        schedule(0);
     });
 
     // ---- Olaylar ----
@@ -2515,8 +2772,16 @@
     ['fPlate', 'fStreet', 'fStatus', 'fMethod', 'fHideSub'].forEach(id => {
         $(id).addEventListener(id === 'fPlate' ? 'input' : 'change', () => { currentPage = 1; expandedKey = null; renderRecords(); });
     });
-    $('fiscalYearSelect').addEventListener('change', () => { currentPage = 1; expandedKey = null; updateArchiveButton(); fetchHistory(); });
+    $('fiscalYearSelect').addEventListener('change', () => {
+        currentPage = 1; expandedKey = null;
+        updateArchiveButton();
+        updateExcelButton();
+        refreshNow('kpi');
+        refreshNow('history');
+    });
     $('rPlate').addEventListener('input', renderRunaways);
+    $('rPrev').addEventListener('click', () => { if (runawayPage > 0) { runawayPage--; refreshNow('runaways'); } });
+    $('rNext').addEventListener('click', () => { runawayPage++; refreshNow('runaways'); });
     $('pagePrev').addEventListener('click', () => { currentPage--; expandedKey = null; renderRecords(); });
     $('pageNext').addEventListener('click', () => { currentPage++; expandedKey = null; renderRecords(); });
     $('recordsBody').addEventListener('click', e => toggleRow(e.target.closest('tr.clickable')));
@@ -2539,16 +2804,16 @@
     }, true);
     $('tabRecAll').addEventListener('click', () => setRecTab('all'));
     $('tabRecCancelled').addEventListener('click', () => setRecTab('cancelled'));
-    ['cFrom', 'cTo'].forEach(id => $(id).addEventListener('change', () => { cancelledPage = 0; loadCancelled(); }));
-    $('cClear').addEventListener('click', () => { $('cFrom').value = ''; $('cTo').value = ''; cancelledPage = 0; loadCancelled(); });
-    $('cPrev').addEventListener('click', () => { cancelledPage--; loadCancelled(); });
-    $('cNext').addEventListener('click', () => { cancelledPage++; loadCancelled(); });
+    ['cFrom', 'cTo'].forEach(id => $(id).addEventListener('change', () => { cancelledPage = 0; refreshNow('cancelled'); }));
+    $('cClear').addEventListener('click', () => { $('cFrom').value = ''; $('cTo').value = ''; cancelledPage = 0; refreshNow('cancelled'); });
+    $('cPrev').addEventListener('click', () => { cancelledPage--; refreshNow('cancelled'); });
+    $('cNext').addEventListener('click', () => { cancelledPage++; refreshNow('cancelled'); });
     $('cancelReason').addEventListener('input', () => { if ($('cancelReason').value.trim().length >= 5) setFieldError('cancelReason', 'cancelErr', ''); });
     $('pwForm').addEventListener('submit', changePassword);
     ['pwNew', 'pwCurrent'].forEach(id => $(id).addEventListener('input', updatePwRules));
 
     applyStoredTheme();
-    document.querySelectorAll('.live-pill').forEach(p => { p.className = 'status-pill live-pill status-offline'; p.textContent = 'Yükleniyor…'; });
+    renderLive();
     // Sayfa modülleri (js/*.js) bu betikten sonra yüklenir; açılış hepsi kaydolunca yapılır
     document.addEventListener('DOMContentLoaded', () => {
         if (localStorage.getItem('token')) {
