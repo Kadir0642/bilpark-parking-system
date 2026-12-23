@@ -2,8 +2,10 @@ package com.bilpark.backend.controller;
 
 import com.bilpark.backend.model.ParkSpot;
 import com.bilpark.backend.model.ParkingRecord;
+import com.bilpark.backend.model.ParkingStatus;
 import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.DeviceIds;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.common.PlateLookupRateLimiter;
@@ -190,9 +192,11 @@ public class ParkingController {
     }
 
     // GET /api/parking/history?street=TEVFIK_BEY — Last 50 records for a street
+    //   [&status=RUNAWAY]  newest 200 records with that status
     @GetMapping("/history")
-    public List<ParkingRecord> getHistory(@RequestParam StreetLocation street) {
-        return parkingService.getHistoryByLocation(street);
+    public List<ParkingRecord> getHistory(@RequestParam StreetLocation street,
+                                          @RequestParam(required = false) ParkingStatus status) {
+        return parkingService.getHistoryByLocation(street, status);
     }
 
     // GET /api/parking/history/search?plate=34ABC
@@ -235,6 +239,15 @@ public class ParkingController {
         ));
     }
 
+    private static java.time.LocalDate day(String name, String value) {
+        try {
+            return Days.parse(value);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw ApiException.badRequest(ErrorCodes.BAD_REQUEST,
+                    "Geçersiz tarih (" + name + "): yyyy-MM-dd biçiminde olmalıdır.");
+        }
+    }
+
     // --- BI Endpoints for Admin Dashboard ---
     
     // GET /api/parking/bi/income-summary?start=2026-01-01&end=2026-12-31
@@ -248,8 +261,8 @@ public class ParkingController {
         java.time.LocalDateTime customEnd = null;
         
         if (start != null && end != null) {
-            customStart = java.time.LocalDate.parse(start).atStartOfDay();
-            customEnd = java.time.LocalDate.parse(end).plusDays(1).atStartOfDay();
+            customStart = day("start", start).atStartOfDay();
+            customEnd = day("end", end).plusDays(1).atStartOfDay();
         }
 
         // Daily
@@ -320,8 +333,8 @@ public class ParkingController {
             @RequestParam(required = false) String start, 
             @RequestParam(required = false) String end) {
         if (start != null && end != null) {
-            java.time.LocalDateTime customStart = java.time.LocalDate.parse(start).atStartOfDay();
-            java.time.LocalDateTime customEnd = java.time.LocalDate.parse(end).plusDays(1).atStartOfDay();
+            java.time.LocalDateTime customStart = day("start", start).atStartOfDay();
+            java.time.LocalDateTime customEnd = day("end", end).plusDays(1).atStartOfDay();
             return parkingService.getRecordsByDateRange(customStart, customEnd);
         }
         return parkingService.getLast100Records();

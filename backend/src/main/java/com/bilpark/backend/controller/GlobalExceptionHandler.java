@@ -7,6 +7,7 @@ import com.bilpark.backend.common.Overload;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolationException;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -17,6 +18,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -24,11 +26,14 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -36,6 +41,11 @@ import java.util.stream.Collectors;
 /**
  * Global exception handler. Every error body is {"error": "<Turkish message>", "code": "<ErrorCodes>"}.
  * Raw SQL / internal messages never reach the client.
+ *
+ * What the status promises (docs/api-ozet-ve-hata.md): 4xx = the request is refused for good, the field app drops a
+ * queued entry; 500 / 503 = the server's problem, the app keeps the entry and sends it again. So an unknown
+ * exception must never become a 4xx. A value the caller got wrong is checked where it is read (ApiException), not
+ * guessed here from the exception type.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -49,6 +59,7 @@ public class GlobalExceptionHandler {
     }
 
     static final String CONFLICT_MSG = "Kayıt çakışması: bu işlem başka bir işlemle aynı anda yapıldı veya kayıt zaten var.";
+    static final String UNEXPECTED_MSG = "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin.";
     static final String LOCK_MSG = "Araç aynı anda başka bir cihazda işleniyor, lütfen tekrar deneyin.";
 
     private static ResponseEntity<Map<String, String>> body(HttpStatus status, String code, String message) {
@@ -71,6 +82,13 @@ public class GlobalExceptionHandler {
         m.put("code", ErrorCodes.SERVICE_UNAVAILABLE);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .header("Retry-After", String.valueOf(Overload.RETRY_AFTER_SECONDS)).body(m);
+    }
+
+    /** Another transaction was in the way and nothing was committed: 503, the client sends the same request again. */
+    private static ResponseEntity<Map<String, String>> tryAgain(Throwable ex) {
+        log.warn("Transient lock failure, 503: {}", ex.getClass().getSimpleName());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After", "1")
+                .body(body(HttpStatus.SERVICE_UNAVAILABLE, ErrorCodes.SERVICE_UNAVAILABLE, LOCK_MSG).getBody());
     }
 
     @ExceptionHandler(ApiException.class)
@@ -150,7 +168,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, String>> handleIntegrity(DataIntegrityViolationException ex) {
-        log.warn("Data integrity violation: {}", ex.getMostSpecificCause().getMessage());
+        log.warn("Data integrity violation: {}", ErrorLogService.redact(ex.getMostSpecificCause().getMessage()));
         return body(HttpStatus.CONFLICT, ErrorCodes.CONFLICT, CONFLICT_MSG);
     }
 
@@ -158,8 +176,7 @@ public class GlobalExceptionHandler {
             ObjectOptimisticLockingFailureException.class,
             OptimisticLockException.class})
     public ResponseEntity<Map<String, String>> handleLocking(Exception ex) {
-        log.warn("Locking failure: {}", ex.getClass().getSimpleName());
-        return body(HttpStatus.CONFLICT, ErrorCodes.CONFLICT, LOCK_MSG);
+        return tryAgain(ex);
     }
 
     // Any other database error: its message may contain SQL, so it never reaches the client
@@ -168,25 +185,31 @@ public class GlobalExceptionHandler {
             org.hibernate.HibernateException.class})
     public ResponseEntity<Map<String, String>> handleDataAccess(Exception ex) {
         if (Overload.isDatabaseUnavailable(ex)) return unavailable(ex);
-        log.error("Database error", ex);
+        if (Overload.isTransientConflict(ex)) return tryAgain(ex);
         errorLogService.record(ex, ErrorCodes.INTERNAL_ERROR);
         return body(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.INTERNAL_ERROR,
                 "Veritabanı hatası oluştu. Lütfen tekrar deneyin.");
     }
 
-    // Legacy business errors thrown as plain RuntimeException
+    // Tomcat: a query string or form it cannot decode ("?plate=%"), found when the first parameter is read
+    @ExceptionHandler(InvalidParameterException.class)
+    public ResponseEntity<Map<String, String>> handleBadParameters(InvalidParameterException ex) {
+        HttpStatus own = HttpStatus.resolve(ex.getErrorCode());
+        return body(own != null && own.is4xxClientError() ? own : HttpStatus.BAD_REQUEST, ErrorCodes.BAD_REQUEST,
+                "Geçersiz istek parametresi.");
+    }
+
+    // Was 400 with the raw message until December 2026, which made the field app delete queued entries
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<Map<String, String>> handleRuntime(RuntimeException ex) {
-        // e.g. CannotCreateTransactionException (not a DataAccessException) when the pool times out
-        if (Overload.isDatabaseUnavailable(ex)) return unavailable(ex);
-        String m = ex.getMessage();
-        return body(HttpStatus.BAD_REQUEST, ErrorCodes.BAD_REQUEST, m == null || m.isBlank() ? "Geçersiz istek." : m);
+        return handleGeneric(ex);
     }
 
     // The client went away (closed tab, dropped network) while we were writing, typically on the SSE stream.
     // The response is already unusable, so nothing is logged as an error, stored, or written back.
     // Other IOExceptions (e.g. file read failures) are still treated as unexpected errors.
-    @ExceptionHandler({AsyncRequestNotUsableException.class, IOException.class})
+    // AsyncRequestTimeoutException: an SSE stream reached its 30 minutes; it has long been answered with 200.
+    @ExceptionHandler({AsyncRequestNotUsableException.class, AsyncRequestTimeoutException.class, IOException.class})
     public ResponseEntity<Map<String, String>> handleIo(Exception ex, HttpServletResponse response) {
         if (isClientDisconnect(ex)) {
             log.debug("Client disconnected: {}", ex.getMessage());
@@ -197,7 +220,8 @@ public class GlobalExceptionHandler {
 
     static boolean isClientDisconnect(Throwable ex) {
         for (Throwable t = ex; t != null; t = t.getCause() == t ? null : t.getCause()) {
-            if (t instanceof AsyncRequestNotUsableException) return true;
+            if (t instanceof SQLException) return false; // a broken DATABASE connection also says "Broken pipe"
+            if (t instanceof AsyncRequestNotUsableException || t instanceof AsyncRequestTimeoutException) return true;
             if ("org.apache.catalina.connector.ClientAbortException".equals(t.getClass().getName())) return true;
             if (t instanceof IOException) {
                 String m = t.getMessage();
@@ -209,10 +233,32 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> handleGeneric(Exception ex) {
+        // e.g. CannotCreateTransactionException (not a DataAccessException) when the pool times out
         if (Overload.isDatabaseUnavailable(ex)) return unavailable(ex);
-        log.error("Unexpected error", ex);
+        if (Overload.isTransientConflict(ex)) return tryAgain(ex);
+        if (isClientDisconnect(ex)) return null; // e.g. HttpMessageNotWritableException around a broken pipe
+        if (ex instanceof ErrorResponse own && own.getStatusCode().is4xxClientError()) return ownStatus(ex, own);
         errorLogService.record(ex, ErrorCodes.INTERNAL_ERROR);
-        return body(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.INTERNAL_ERROR,
-                "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin.");
+        if (ex instanceof ErrorResponse own) {
+            return ResponseEntity.status(own.getStatusCode()).headers(own.getHeaders())
+                    .body(body(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.INTERNAL_ERROR, UNEXPECTED_MSG).getBody());
+        }
+        return body(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.INTERNAL_ERROR, UNEXPECTED_MSG);
+    }
+
+    /** Spring's own request errors (406, missing header ...) and ResponseStatusException keep their status. */
+    private static ResponseEntity<Map<String, String>> ownStatus(Exception ex, ErrorResponse own) {
+        String code = switch (own.getStatusCode().value()) {
+            case 401 -> ErrorCodes.UNAUTHORIZED;
+            case 403 -> ErrorCodes.FORBIDDEN;
+            case 404 -> ErrorCodes.NOT_FOUND;
+            case 409 -> ErrorCodes.CONFLICT;
+            default -> ErrorCodes.BAD_REQUEST;
+        };
+        String reason = ex instanceof ResponseStatusException rs ? rs.getReason() : null;
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("error", reason == null || reason.isBlank() ? "Geçersiz istek." : reason);
+        m.put("code", code);
+        return ResponseEntity.status(own.getStatusCode()).headers(own.getHeaders()).body(m);
     }
 }

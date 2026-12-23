@@ -1,6 +1,7 @@
 package com.bilpark.backend.developer;
 
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.common.PlateLookupRateLimiter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -44,7 +45,7 @@ public class DeveloperController {
         }
         LocalDate date;
         try {
-            date = LocalDate.parse(r.expiresOn().trim());
+            date = Days.parse(r.expiresOn());
         } catch (DateTimeParseException e) {
             throw ApiException.badRequest(ErrorCodes.VALIDATION_ERROR, "expiresOn yyyy-MM-dd biçiminde olmalı.");
         }

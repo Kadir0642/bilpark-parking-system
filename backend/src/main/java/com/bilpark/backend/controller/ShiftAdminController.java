@@ -1,6 +1,7 @@
 package com.bilpark.backend.controller;
 
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.model.Shift;
 import com.bilpark.backend.model.User;
@@ -58,7 +59,7 @@ public class ShiftAdminController {
     private static LocalDate parse(String v, String name, LocalDate def) {
         if (v == null || v.isBlank()) return def;
         try {
-            return LocalDate.parse(v.trim());
+            return Days.parse(v);
         } catch (DateTimeParseException e) {
             throw ApiException.badRequest(ErrorCodes.VALIDATION_ERROR,
                     "'" + name + "' tarihi yyyy-MM-dd biçiminde olmalı.");

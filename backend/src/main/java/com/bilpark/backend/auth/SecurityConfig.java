@@ -74,6 +74,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/parking/bi/**").hasRole("ADMIN")
                         .requestMatchers("/api/parking/income/**").hasRole("ADMIN")
 
+                        // Operational figures: not for the developer role
+                        .requestMatchers("/api/me/summary").hasAnyRole("ADMIN", "OFFICER")
+
                         // Every logged-in role: own account, license status, logout
                         .requestMatchers("/api/me", "/api/me/**", "/api/license/status", "/api/auth/logout").authenticated()
 
@@ -112,6 +115,9 @@ public class SecurityConfig {
         // Browsers hide non-safelisted response headers from cross-origin JS: the citizen page reads Retry-After
         // (429 countdown, 503 retry) and the panel reads Content-Disposition (report file name)
         configuration.setExposedHeaders(List.of("Retry-After", "Content-Disposition"));
+        // The panel is on another origin: without this the browser repeats the OPTIONS request every few seconds.
+        // 7200 s is the most Chrome accepts.
+        configuration.setMaxAge(7200L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);

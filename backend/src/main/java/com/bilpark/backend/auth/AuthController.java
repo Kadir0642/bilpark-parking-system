@@ -87,8 +87,7 @@ public class AuthController {
 
         User user = userRepository.findByUsername(request.username()).orElseThrow();
 
-        user.setLastLoginTime(java.time.LocalDateTime.now());
-        userRepository.save(user);
+        userRepository.updateLastLoginTime(user.getId(), java.time.LocalDateTime.now());
 
         // Officers get a shift per device; admin has none
         Shift shift = shiftService.openShift(user, DeviceIds.sanitize(deviceHeader));
@@ -166,8 +165,7 @@ public class AuthController {
                 shiftService.closeShift(user, DeviceIds.sanitize(deviceHeader));
                 auditService.logAs(user, AuditAction.LOGOUT, "User", user.getId(),
                         user.getUsername() + " çıkış yaptı", null, null);
-                user.setLastLoginTime(null);
-                userRepository.save(user);
+                userRepository.updateLastLoginTime(user.getId(), null);
             }
         }
         return ResponseEntity.ok(Map.of("message", "Çıkış yapıldı, vardiya kapatıldı."));

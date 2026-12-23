@@ -491,7 +491,7 @@ public class ParkingServiceTest {
     @Test
     void testSearchHistory_CleansInput() {
         parkingService.searchHistoryByPlate("34 ab");
-        verify(parkingRecordRepository).findByLicensePlateContainingOrderByEntryTimeDesc("34AB");
+        verify(parkingRecordRepository).findTop200ByLicensePlateContainingOrderByEntryTimeDesc("34AB");
     }
 
     // --- Officer zone restriction ---

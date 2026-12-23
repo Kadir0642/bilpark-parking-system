@@ -277,6 +277,39 @@ class TariffServiceTest {
         assertEquals(30.0, service.current().priceOf("SMALL").getFirstHour());
     }
 
+    private TariffService notStarted() {
+        return new TariffService(repo, publisher, clock, encoder, scheduler, mock(PlatformTransactionManager.class),
+                mock(AuditService.class), vehicleTypes);
+    }
+
+    @Test
+    void requestBeforeStartupFinishedUsesTheDatabaseTariffLoadedOnce() throws Exception {
+        store.values().iterator().next().priceOf("SMALL").setFirstHour(99.0); // not the built-in 25
+        TariffService early = notStarted(); // init() has not run
+        org.mockito.Mockito.clearInvocations(repo);
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            List<java.util.concurrent.Future<Tariff>> all = new ArrayList<>();
+            for (int i = 0; i < 40; i++) all.add(pool.submit(early::current));
+            for (var f : all) assertEquals(99.0, f.get().priceOf("SMALL").getFirstHour());
+        } finally {
+            pool.shutdownNow();
+        }
+        org.mockito.Mockito.verify(repo, org.mockito.Mockito.times(1)).findFirstByStatus(TariffStatus.ACTIVE);
+    }
+
+    @Test
+    void withoutAnActiveTariffTheAnswerIs503NotABuiltInPrice() {
+        store.clear();
+        TariffService early = notStarted();
+        ApiException e = thrown(early::current);
+        assertEquals(503, e.getStatus().value());
+        assertEquals("SERVICE_UNAVAILABLE", e.getCode());
+        assertInstanceOf(com.bilpark.backend.common.RetryLaterException.class, e);
+        thrown(early::currentWithUpcoming);
+    }
+
     @Test
     void startupActivatesAlreadyPastScheduledTariff() {
         Long id = draftId();

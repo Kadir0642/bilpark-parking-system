@@ -40,12 +40,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -160,7 +160,7 @@ public class ParkingService
         try {
             client = OffsetDateTime.parse(clientEntryTime.trim())
                     .atZoneSameInstant(clock.getZone()).toLocalDateTime();
-        } catch (DateTimeParseException e) {
+        } catch (DateTimeException e) { // unreadable, or a year no time zone can hold
             log.warn("Unparseable clientEntryTime '{}', using server time", clientEntryTime);
             return new EntryTime(now, "SERVER");
         }
@@ -527,7 +527,7 @@ public class ParkingService
     @Transactional
     public Map<String, Object> cancelRecord(Long id, String reason, User admin) {
         String why = cleanReason(reason);
-        ParkingRecord r = parkingRecordRepository.findById(id)
+        ParkingRecord r = parkingRecordRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> ApiException.notFound(ErrorCodes.NOT_FOUND, "Kayıt bulunamadı: " + id));
         if (r.getStatus() == ParkingStatus.CANCELLED) {
             throw ApiException.conflict(ErrorCodes.ALREADY_CANCELLED, "Bu kayıt zaten iptal edilmiş.");
@@ -703,13 +703,21 @@ public class ParkingService
         return withSubscriptionAndDebt(parkSpotRepository.findByStreet(street));
     }
 
-    public List<ParkingRecord> getHistoryByLocation(StreetLocation street){
-        return parkingRecordRepository.findTop50ByStreetOrderByEntryTimeDesc(street);
+    // status null: caddenin son 50 kaydı (eski davranış); verilirse yalnız o durumdaki en yeni 200 kayıt
+    public List<ParkingRecord> getHistoryByLocation(StreetLocation street, ParkingStatus status){
+        return status == null
+                ? parkingRecordRepository.findTop50ByStreetOrderByEntryTimeDesc(street)
+                : parkingRecordRepository.findTop200ByStreetAndStatusOrderByEntryTimeDesc(street, status);
     }
 
-    // Plaka arama: doğrulama yok, parça arama
+    // Bundan kısa arama neredeyse bütün geçmişle eşleşir ("-" temizlenince boş kalır): sonuç yok sayılır
+    static final int SEARCH_MIN_LENGTH = 2;
+
+    // Plaka arama: doğrulama yok, parça arama; en yeni 200 eşleşme
     public List<ParkingRecord> searchHistoryByPlate(String plate){
-        return parkingRecordRepository.findByLicensePlateContainingOrderByEntryTimeDesc(PlateNormalizer.clean(plate));
+        String part = PlateNormalizer.clean(plate);
+        if (part.length() < SEARCH_MIN_LENGTH) return List.of();
+        return parkingRecordRepository.findTop200ByLicensePlateContainingOrderByEntryTimeDesc(part);
     }
 
     // --- BORÇ SORGULAMA ---

@@ -1,5 +1,7 @@
 package com.bilpark.backend.service;
 
+import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.model.Zone;
 import com.bilpark.backend.repository.ZoneRepository;
@@ -30,7 +32,7 @@ public class ZoneService {
     /** Returns a single zone by ID. Throws if not found. */
     public Zone getZoneById(Long id) {
         return zoneRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Zone not found with id: " + id));
+                .orElseThrow(() -> ApiException.badRequest(ErrorCodes.BAD_REQUEST, "Saha bulunamadı: " + id));
     }
 
     /**

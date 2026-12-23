@@ -1,7 +1,9 @@
 package com.bilpark.backend.audit;
 
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.ErrorCodes;
+import com.bilpark.backend.common.Paging;
 import com.bilpark.backend.model.AuditAction;
 import com.bilpark.backend.model.AuditLog;
 import com.bilpark.backend.repository.AuditLogRepository;
@@ -106,14 +108,13 @@ public class AuditQueryService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> list(Filter f, int page, int size) {
-        int s = Math.max(1, Math.min(size, 200));
-        int p = Math.max(0, page);
-        Page<AuditLog> result = repository.findAll(spec(f), PageRequest.of(p, s, order()));
+        PageRequest paging = Paging.of(page, size, order());
+        Page<AuditLog> result = repository.findAll(spec(f), paging);
         long hidden = includesMaintenance(f) ? 0 : repository.count(spec(f, true)) - result.getTotalElements();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("content", result.getContent().stream().map(this::toMap).toList());
-        body.put("page", p);
-        body.put("size", s);
+        body.put("page", paging.getPageNumber());
+        body.put("size", paging.getPageSize());
         body.put("totalElements", result.getTotalElements());
         body.put("totalPages", result.getTotalPages());
         body.put("maintenanceHidden", Math.max(0, hidden));
@@ -228,7 +229,7 @@ public class AuditQueryService {
     private static LocalDate parseDate(String s, String name, LocalDate fallback) {
         if (!has(s)) return fallback;
         try {
-            return LocalDate.parse(s.trim());
+            return Days.parse(s);
         } catch (DateTimeParseException e) {
             throw ApiException.badRequest(ErrorCodes.VALIDATION_ERROR,
                     "Geçersiz tarih (" + name + "): yyyy-MM-dd biçiminde olmalıdır.");
