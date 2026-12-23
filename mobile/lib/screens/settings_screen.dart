@@ -1,15 +1,17 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
+import '../core/app_info.dart';
 import '../core/constants.dart';
 import '../core/format.dart' as fmt;
 import '../core/live_sync.dart';
+import '../core/session.dart';
 import '../core/theme.dart';
 import '../main.dart'; // themeNotifier, setThemeMode
 import '../widgets/bp_header.dart';
 import '../widgets/bp_snack.dart';
 import '../widgets/status_badge.dart';
 import 'change_password_screen.dart';
+import 'device_log_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final String? street;
@@ -22,29 +24,65 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  Future<void> endShift(BuildContext context) async {
-    String? warning;
-    try {
-      // Sunucuda bu cihazın açık vardiyasını kapatır
-      if (await ApiClient.getToken() != null) {
-        await ApiClient.post('/auth/logout');
-      }
-    } on ApiException catch (e) {
-      // 401 zaten girişe yönlendirir; diğer hatalarda yerel çıkış yine de yapılır ama kullanıcı bilgilendirilir
-      if (!e.isUnauthorized) warning = 'Vardiya sunucuda kapatılamadı: ${e.message}';
-    }
-    await liveSync.stop();
-    await ApiClient.clearToken();
-    AppConstants.clearAuth();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('user_role');
-    await prefs.remove('username');
+  bool _ending = false; // vardiya bitiriliyor: bekleyen işlemler gönderiliyor
 
-    if (!context.mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    final snack = warning != null ? bpSnackBar(context, warning, tone: BadgeTone.danger) : null;
-    Navigator.of(context).pushNamedAndRemoveUntil('/', (Route<dynamic> route) => false);
-    if (snack != null) messenger.showSnackBar(snack);
+  /// Sıra önemli: onaylanmış işlemler gönderilir ve sonucu beklenir, sonra vardiya kapatılır, en son token silinir.
+  Future<void> endShift() async {
+    if (_ending) return;
+    setState(() => _ending = true);
+    try {
+      final left = PendingWork.current().isEmpty ? null : await settlePendingWork();
+      if (!mounted) return;
+      if (left != null && !left.isEmpty && !await _confirmWithPending(left)) return;
+      final error = await closeSession();
+      if (!mounted) return;
+      // 401 zaten girişe yönlendirir; diğer hatalarda yerel çıkış yine de yapılır ama kullanıcı bilgilendirilir
+      final snack = error == null || error.isUnauthorized
+          ? null
+          : bpSnackBar(context, 'Vardiya sunucuda kapatılamadı: ${error.message}', tone: BadgeTone.danger);
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pushNamedAndRemoveUntil('/', (Route<dynamic> route) => false);
+      if (snack != null) messenger.showSnackBar(snack);
+    } finally {
+      if (mounted) setState(() => _ending = false);
+    }
+  }
+
+  /// Gönderilemeyen işlem kaldı: ne olduğu söylenir, karar görevlinindir. true: yine de bitir.
+  Future<bool> _confirmWithPending(PendingWork left) async {
+    final lines = [
+      for (final i in left.exits) '${fmt.formatPlate(i.plate)} · ${i.summary}',
+      for (final e in left.entries) '${fmt.formatPlate(e.plate)} · Giriş',
+    ];
+    const max = 5;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Bekleyen işlem var'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final l in lines.take(max))
+                  Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(l, style: _bold)),
+                if (lines.length > max) Text('ve ${lines.length - max} işlem daha', style: _bold),
+                const SizedBox(height: 8),
+                const Text('Henüz sunucuya kaydedilemedi. Vardiyayı bitirseniz de telefonda saklanır; '
+                    'yeniden giriş yaptığınızda karşınıza çıkar.'),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Yine de bitir')),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(BpSize.tap, BpSize.tap)),
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Bekle'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
   }
 
   Future<void> _confirmEndShift() async {
@@ -65,7 +103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     );
-    if (ok == true && mounted) endShift(context);
+    if (ok == true && mounted) endShift();
   }
 
   @override
@@ -130,23 +168,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 20),
                 _sectionTitle(c, 'HESAP'),
                 _card(c, [
-                  InkWell(
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChangePasswordScreen())),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 52),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        child: Row(
-                          children: [
-                            Icon(Icons.lock_outline, size: 20, color: c.text2),
-                            const SizedBox(width: 12),
-                            const Expanded(child: Text('Şifremi değiştir', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
-                            Icon(Icons.chevron_right, color: c.text2),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+                  _link(c, Icons.lock_outline, 'Şifremi değiştir', const ChangePasswordScreen()),
                 ]),
                 const SizedBox(height: 20),
                 _sectionTitle(c, 'VARDİYA'),
@@ -192,7 +214,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       },
                     ),
                   ),
-                  _row(c, 'Sürüm', Text(AppConstants.appVersion)),
+                  _row(
+                    c,
+                    'Sürüm',
+                    FutureBuilder<String?>(future: AppInfo.version(), builder: (_, v) => Text(v.data ?? '-')),
+                  ),
+                  _link(c, Icons.assignment_outlined, 'Telefon kayıtları', const DeviceLogScreen()),
                 ]),
               ],
             ),
@@ -212,12 +239,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       side: BorderSide(color: c.danger, width: 2),
                       textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                     ),
-                    onPressed: _confirmEndShift,
-                    icon: const Icon(Icons.logout),
+                    onPressed: _ending ? null : _confirmEndShift,
+                    icon: _ending
+                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5))
+                        : const Icon(Icons.logout),
                     label: const Text('Vardiyayı bitir'),
                   ),
                   const SizedBox(height: 8),
-                  Text('Onay sorulur; vardiya sunucuda da kapatılır.',
+                  Text(_ending ? 'Bekleyen işlemler gönderiliyor…' : 'Onay sorulur; vardiya sunucuda da kapatılır.',
                       textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: c.text2)),
                 ],
               ),
@@ -251,6 +280,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(children: items),
     );
   }
+
+  Widget _link(BilParkColors c, IconData icon, String label, Widget screen) => InkWell(
+        onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => screen)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: c.text2),
+                const SizedBox(width: 12),
+                Expanded(child: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+                Icon(Icons.chevron_right, color: c.text2),
+              ],
+            ),
+          ),
+        ),
+      );
 
   Widget _row(BilParkColors c, String label, Widget value) {
     return ConstrainedBox(

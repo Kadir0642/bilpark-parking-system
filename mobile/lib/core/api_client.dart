@@ -5,9 +5,11 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart' show IOClient;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../screens/auth_screen.dart';
 import 'app_info.dart';
@@ -85,6 +87,37 @@ class ApiClient {
   static String? _deviceId;
   static bool _redirecting = false;
 
+  // --- Bağlantı ---
+  // Sıradan isteklerin tek, kalıcı HTTP istemcisi: açık bağlantı yeniden kullanılır, her istekte TCP+TLS el
+  // sıkışması yapılmaz. Boşta kalma süresi Dart varsayılanıdır (15 sn). Canlı akış (SSE) kendi istemcisini kullanır.
+  static http.Client? _client;
+  static HttpClient? _pool; // _client'ın altındaki havuz; dışarıdan verilen istemcide null
+  static bool _pooled = false; // havuzda yeniden kullanılabilecek bağlantı olabilir mi (en az bir yanıt alındı)?
+
+  static http.Client get httpClient {
+    final cur = _client;
+    if (cur != null) return cur;
+    final c = http.Client(); // http.runWithClient ile verilmiş istemci varsa odur
+    if (c is! IOClient) return _client = c;
+    c.close();
+    // Havuza doğrudan erişim gerekiyor: IOClient.close() süren istekleri de öldürür
+    return _client = IOClient(_pool = HttpClient());
+  }
+
+  /// İstemciyi dışarıdan verir; null: bir sonraki istekte yeniden kurulur.
+  static set httpClient(http.Client? c) {
+    _pool?.close();
+    _pool = null;
+    _pooled = false;
+    _client = c;
+  }
+
+  /// Boştaki bağlantıları bırakır; süren istekler tamamlanır. Ağ hatasından sonra ve uygulama öne gelince çağrılır:
+  /// ağ değiştiyse havuzdaki bağlantılar ölüdür ve sıradaki isteği zaman aşımına kadar bekletir.
+  static void renewConnections() {
+    if (_pool != null) httpClient = null;
+  }
+
   // --- Token ---
   static Future<String?> getToken() async {
     if (_token != null) return _token;
@@ -131,6 +164,7 @@ class ApiClient {
     _token = null;
     _deviceId = null;
     _redirecting = false;
+    httpClient = null;
     serverBusy.value = false;
     sleeper = (d) => Future<void>.delayed(d);
     rng = null;
@@ -183,8 +217,10 @@ class ApiClient {
   }
 
   // --- İstekler ---
-  static Future<dynamic> get(String path, {Map<String, String>? query, bool auth = true}) =>
-      _send('GET', path, query: query, auth: auth);
+  /// [background]: kullanıcının beklemediği okuma (canlı olay sonrası tazeleme). Sunucu yoğunken (503/429)
+  /// yeniden denenmez, yük katlanmaz; çağıran veriyi eskimiş işaretli tutar ve sonra dener.
+  static Future<dynamic> get(String path, {Map<String, String>? query, bool auth = true, bool background = false}) =>
+      _send('GET', path, query: query, auth: auth, busyRetryLimit: background ? 0 : maxBusyRetries);
 
   static Future<dynamic> post(String path,
           {Map<String, String>? query, Object? body, bool auth = true, Duration? timeout}) =>
@@ -204,17 +240,37 @@ class ApiClient {
       final token = await getToken();
       if (token != null) headers['Authorization'] = 'Bearer $token';
     }
-    try {
-      final encoded = body == null ? null : jsonEncode(body);
+    final encoded = body == null ? null : jsonEncode(body);
+    Future<http.Response> attempt() async {
+      final c = httpClient;
       final future = method == 'GET'
-          ? http.get(uri, headers: headers)
+          ? c.get(uri, headers: headers)
           : method == 'PUT'
-              ? http.put(uri, headers: headers, body: encoded)
-              : http.post(uri, headers: headers, body: encoded);
-      return await future.timeout(limit);
+              ? c.put(uri, headers: headers, body: encoded)
+              : c.post(uri, headers: headers, body: encoded);
+      final r = await future.timeout(limit);
+      _pooled = _pool != null;
+      return r;
+    }
+
+    // Boşta bekleyen bağlantıyı sunucu kapatmış olabilir. Okuma bir kez hemen yeni bağlantıyla denenir; yazma
+    // ASLA kendiliğinden tekrarlanmaz (sunucu işlemiş olabilir). Yeni kurulmuş havuzda bayat bağlantı olamaz.
+    final mayBeStale = _pooled;
+    try {
+      try {
+        return await attempt();
+      } on TimeoutException {
+        rethrow;
+      } catch (_) {
+        if (method != 'GET' || !mayBeStale) rethrow;
+        renewConnections();
+        return await attempt();
+      }
     } on TimeoutException {
+      renewConnections();
       throw const ApiException(null, 'TIMEOUT', 'Sunucu yanıt vermedi. Lütfen tekrar deneyin.');
     } catch (_) {
+      renewConnections();
       throw const ApiException(null, 'NETWORK', 'Sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edin.');
     }
   }
@@ -222,12 +278,12 @@ class ApiClient {
   /// İstek + hata politikası:
   ///  - 2xx: gövde döner, "sunucu yoğun" notu kalkar.
   ///  - 503/429 (sunucu yoğun): oturuma DOKUNULMAZ. Okuma (GET) istekleri Retry-After'a ya da jitterli üstel
-  ///    beklemeye göre en çok [maxBusyRetries] kez yeniden denenir; yazma istekleri burada tekrarlanmaz
+  ///    beklemeye göre en çok [busyRetryLimit] kez yeniden denenir (arka plan okumasında hiç); yazma istekleri burada tekrarlanmaz
   ///    (çağıran karar verir; giriş kaydı kuyruğa alınır).
   ///  - 401: aşırı yükte sunucu geçerli oturuma da 401 dönebildiği için bir kez bekleyip AYNI isteği yeniden dener;
   ///    yalnızca ikinci yanıt da 401 ise oturum kapatılır. İkinci yanıt 503 ya da ağ hatasıysa oturum korunur.
   static Future<dynamic> _send(String method, String path,
-      {Map<String, String>? query, Object? body, bool auth = true, Duration? timeout}) async {
+      {Map<String, String>? query, Object? body, bool auth = true, Duration? timeout, int busyRetryLimit = maxBusyRetries}) async {
     final uri = Uri.parse('${AppConstants.apiBase}$path')
         .replace(queryParameters: (query == null || query.isEmpty) ? null : query);
     final limit = timeout ?? ApiClient.timeout;
@@ -287,7 +343,7 @@ class ApiClient {
       if (status == 503 || status == 429) {
         serverBusy.value = true;
         final retryAfter = parseRetryAfter(response.headers['retry-after'], cap: maxRetryAfter);
-        if (method == 'GET' && busyRetries < maxBusyRetries) {
+        if (method == 'GET' && busyRetries < busyRetryLimit) {
           busyRetries++;
           final wait = backoffDelay(busyRetries,
               base: const Duration(seconds: 1), cap: const Duration(seconds: 8), rng: random);

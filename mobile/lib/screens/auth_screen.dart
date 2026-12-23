@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api_client.dart';
+import '../core/app_info.dart';
 import '../core/constants.dart';
 import '../core/login_feedback.dart';
 import '../core/streets.dart';
@@ -295,7 +296,10 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ),
                   const SizedBox(height: BpSize.s6),
-                  Text('Sürüm ${AppConstants.appVersion} · BilPark', style: TextStyle(fontSize: 13, color: c.text2)),
+                  FutureBuilder<String?>(
+                    future: AppInfo.version(),
+                    builder: (_, v) => Text('Sürüm ${v.data ?? '-'} · BilPark', style: TextStyle(fontSize: 13, color: c.text2)),
+                  ),
                 ],
               ),
             ),

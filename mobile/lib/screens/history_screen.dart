@@ -47,31 +47,43 @@ class HistoryScreenState extends State<HistoryScreen> {
     super.dispose();
   }
 
-  /// Sekmeye dönüldüğünde listeyi (aramayı koruyarak) tazeler.
-  Future<void> refresh() {
+  /// Sekmeye dönüldüğünde listeyi (aramayı koruyarak) tazeler. [background]: canlı olay kaynaklı; başarısız olursa
+  /// eldeki liste korunur ve hata gösterilmez. Hata döner.
+  Future<ApiException?> refresh({bool background = false}) {
     final q = searchController.text.trim();
-    return q.isEmpty ? fetchHistory() : searchPlate(q);
+    return q.isEmpty ? fetchHistory(background: background) : searchPlate(q, background: background);
   }
 
   // --- 1. GEÇMİŞİ GETİR ---
-  Future<void> fetchHistory() async {
-    setState(() => isLoading = true);
+  Future<ApiException?> fetchHistory({bool background = false}) =>
+      _load('/parking/history', {'street': widget.streetCode}, background);
 
+  int _loadSeq = 0; // geç gelen eski yanıt yeni aramanın sonucunu ezmesin
+
+  Future<ApiException?> _load(String path, Map<String, String> query, bool background) async {
+    final seq = ++_loadSeq;
+    if (!background) setState(() => isLoading = true);
     try {
-      final data = await ApiClient.get('/parking/history', query: {'street': widget.streetCode});
-      if (!mounted) return;
+      final data = await ApiClient.get(path, query: query, background: background);
+      if (!mounted || seq != _loadSeq) return null;
       setState(() {
         historyRecords = _filterByMode(data is List ? data : []);
         isLoading = false;
       });
+      return null;
     } on ApiException catch (e) {
-      _showError(e.message);
-      if (mounted) {
-        setState(() {
-          historyRecords = [];
-          isLoading = false;
-        });
+      if (!mounted || seq != _loadSeq) return null;
+      final none = e.statusCode == 404; // aramada kayıt yok: hata değil
+      if (background && !none) {
+        setState(() => isLoading = false);
+        return e;
       }
+      if (!none) _showError(e.message);
+      setState(() {
+        historyRecords = [];
+        isLoading = false;
+      });
+      return none ? null : e;
     }
   }
 
@@ -87,32 +99,10 @@ class HistoryScreenState extends State<HistoryScreen> {
   }
 
   // --- 2. ARAMA ---
-  Future<void> searchPlate(String plate) async {
-    if (plate.isEmpty) {
-      fetchHistory();
-      return;
-    }
-
-    setState(() => isLoading = true);
-    try {
-      // Sunucu parça arama yapar; kayıt yoksa 404 NOT_FOUND döner (boş liste gibi ele alınır)
-      final data = await ApiClient.get('/parking/history/search',
-          query: {'plate': plate.toUpperCase().replaceAll(RegExp(r'[\s-]'), '')});
-      if (!mounted) return;
-      setState(() {
-        historyRecords = _filterByMode(data is List ? data : []);
-        isLoading = false;
-      });
-    } on ApiException catch (e) {
-      if (e.statusCode != 404) _showError(e.message);
-      if (mounted) {
-        setState(() {
-          historyRecords = [];
-          isLoading = false;
-        });
-      }
-    }
-  }
+  // Sunucu parça arama yapar; kayıt yoksa 404 NOT_FOUND döner (boş liste gibi ele alınır)
+  Future<ApiException?> searchPlate(String plate, {bool background = false}) => plate.isEmpty
+      ? fetchHistory(background: background)
+      : _load('/parking/history/search', {'plate': plate.toUpperCase().replaceAll(RegExp(r'[\s-]'), '')}, background);
 
   DateTime? _parse(dynamic s) => s == null ? null : DateTime.tryParse(s.toString())?.toLocal();
 
