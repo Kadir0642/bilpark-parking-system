@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -30,6 +31,7 @@ final class LiveClient implements AutoCloseable {
     private final List<JsonNode> applied = new ArrayList<>();
     private final List<Long> dropped = new ArrayList<>();
     private InputStream stream;
+    private volatile Consumer<JsonNode> listener = e -> { };
 
     private LiveClient(String base, String token, JsonMapper mapper) {
         this.base = base;
@@ -45,6 +47,11 @@ final class LiveClient implements AutoCloseable {
                                 "{\"username\":\"tevfik\",\"password\":\"test-officer-pass\"}")).build(),
                 HttpResponse.BodyHandlers.ofString()).body();
         return new LiveClient(base, mapper.readTree(body).get("token").asString(), mapper);
+    }
+
+    /** Called on the reader thread for every applied event; set before connect(). */
+    void onApplied(Consumer<JsonNode> listener) {
+        this.listener = listener;
     }
 
     HttpResponse<String> get(String path) throws Exception {
@@ -85,6 +92,7 @@ final class LiveClient implements AutoCloseable {
         } else {
             cursor = v;
             applied.add(e);
+            listener.accept(e);
         }
         notifyAll();
     }
