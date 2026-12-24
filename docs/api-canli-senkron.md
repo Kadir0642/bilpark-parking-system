@@ -36,7 +36,7 @@ olaylarda (7 gün saklanır) bulunmaz.
 | `TARIFF_UPDATED` | `GLOBAL` | `GET /api/tariff/current` yanıtının aynısı |
 | `VEHICLE_TYPES_UPDATED` | `GLOBAL` | `{vehicleTypes: [...]}` |
 | `LICENSE_UPDATED` | `GLOBAL` | `{expiresOn, graceDays, state}` |
-| `USER_UPDATED` | `USER` | `{userId, username, zoneId, role}` |
+| `USER_UPDATED` | `USER` | `{userId, username, zoneId, role,` **`street`**`}`. Açık akış bu olaydan sonra yeni bölümün olaylarını gönderir; istemci bölümü değiştiyse 5.5'teki RESET adımlarını uygular (`C` hariç) ya da yeniden giriş ister. |
 | `USER_DEACTIVATED` | `USER` | `{userId, username}` |
 | `NOTIFICATION_CREATED` | `USER` | `{id, type, title}` (yalnız ADMIN görür) |
 
@@ -73,9 +73,9 @@ araçlarda cadde eşleşir).
 - `HEARTBEAT.version > C` ise gerçekten kaçan bir olay vardır: `GET /api/sync?since=C`. Eski sunucuda bu değer
   geneldir, boş yanıt gelebilir; istemci bu çağrıyı 90 sn'de birden sık yapmaz. `HEARTBEAT.version < C` normaldir.
 - 60 sn hiç kare gelmezse bağlantı ölü sayılır.
-- Sunucu akışı şu durumlarda kapatır: 30 dk doldu; kullanıcı pasife alındı, şifresi sıfırlandı; rolü ya da bölümü
-  değişti (önce `USER_UPDATED` gelir); istemci çok geride kaldı (1000 bekleyen kare); sunucu kapanıyor. Hepsinde
-  yapılacak aynıdır: beklemeyle `since=C` ile yeniden bağlan. Olay kaybolmaz.
+- Sunucu akışı şu durumlarda kapatır: 30 dk doldu; kullanıcı pasife alındı (önce `USER_DEACTIVATED` gelir) ya da
+  şifresi sıfırlandı; istemci çok geride kaldı (1000 bekleyen kare); sunucu kapanıyor. Hepsinde yapılacak aynıdır:
+  beklemeyle `since=C` ile yeniden bağlan. Olay kaybolmaz.
 
 ## 4. Liste sürümü: `X-Sync-Version`
 

@@ -40,8 +40,8 @@ final class SseHub {
 
         SseClient.Frame frame(SyncEvent e);
 
-        /** True when this event makes the rights the client connected with outdated. */
-        boolean outdates(SyncEvent e, SyncViewer viewer);
+        /** The viewer after this event: another one when it changes what the client may see, else the same. */
+        SyncViewer viewerAfter(SyncEvent e, SyncViewer viewer);
     }
 
     static final int BATCH = 200;
@@ -173,7 +173,7 @@ final class SseHub {
                     if (!SyncService.isVisible(e, c.viewer)) continue;
                     if (frame == null) frame = source.frame(e);
                     c.offer(frame);
-                    if (source.outdates(e, c.viewer)) c.finish();
+                    c.viewer = source.viewerAfter(e, c.viewer);
                 }
             }
             if (!events.isEmpty()) {

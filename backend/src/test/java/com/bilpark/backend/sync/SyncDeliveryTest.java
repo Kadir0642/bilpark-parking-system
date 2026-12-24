@@ -20,7 +20,6 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -320,16 +319,16 @@ class SyncDeliveryTest {
     }
 
     @Test
-    void changedZoneEndsTheStreamButARenameDoesNot() throws Exception {
+    void openStreamFollowsTheNewZoneOfTheUser() throws Exception {
         FakeEmitter e = open(OFFICER_1, null);
-        Map<String, Object> p = new HashMap<>(Map.of("userId", 7, "username", "a", "zoneId", 1, "role", "OFFICER"));
-        sync.userEvent(SyncEventType.USER_UPDATED, 7L, p);
-        await(() -> e.frames().contains("USER_UPDATED 1"), e::frames);
-        assertEquals(1, sync.connectedCount());
-        p.put("zoneId", 2);
-        sync.userEvent(SyncEventType.USER_UPDATED, 7L, p);
-        await(() -> e.completed, e::frames);
-        assertEquals("USER_UPDATED 2", e.frames().get(2));
+        enter(1);
+        enter(2);
+        sync.userEvent(SyncEventType.USER_UPDATED, 7L,
+                Map.of("userId", 7, "username", "a", "zoneId", 2, "role", "OFFICER", "street", "TEVFIK_BEY"));
+        enter(1);
+        enter(2);
+        awaitFrames(e, List.of("HELLO 0", "VEHICLE_ENTERED 1", "USER_UPDATED 3", "VEHICLE_ENTERED 5"));
+        assertFalse(e.completed);
     }
 
     @Test

@@ -27,7 +27,7 @@ final class SseClient {
         }
     }
 
-    final SyncViewer viewer;
+    volatile SyncViewer viewer; // changed only by the dispatcher, when the user gets another role or zone
     private final SseEmitter emitter;
     private final Executor senders;
     private final Consumer<SseClient> onGone; // no longer a receiver; may be called more than once

@@ -33,10 +33,6 @@ public interface ParkSpotRepository extends JpaRepository<ParkSpot, Long>
     @Query("SELECT p FROM ParkSpot p WHERE p.currentPlate = :plate")
     Optional<ParkSpot> findByPlateForUpdate(@Param("plate") String plate);
 
-    // 2. Sadece belirli bir caddedeki aktif araçları getir. (Enum kullanıyoruz !)
-    //SELECT * FROM park_spots WHERE street = 'Atatürk Caddesi';
-    List<ParkSpot> findByStreet(StreetLocation street); // Parametre de gelen sokak adını veritabanında arayıp park yerlerini liste olarak bana ver.
-
     /** Araç satırı ve okuma anındaki son canlı olay sürümü. */
     interface VersionedSpot {
         ParkSpot getSpot(); // liste boşsa null
@@ -44,12 +40,12 @@ public interface ParkSpotRepository extends JpaRepository<ParkSpot, Long>
         long getVersion();
     }
 
-    // 2.1 Liste ile sürüm TEK SQL ifadesinden gelir: aynı anı görürler, araya bir giriş ya da çıkış giremez.
+    // 2. Bir caddedeki (ya da bütün) aktif araçlar. Liste ile sürüm TEK SQL ifadesinden gelir: aynı anı görürler, araya bir giriş ya da çıkış giremez.
     // Olay numarası commit sırasını izlediği için liste bu sürüme kadarki bütün olayları yansıtır.
     // Liste boşsa spot = null olan tek satır döner.
     @Query("SELECT p AS spot, v.latest AS version FROM (SELECT COALESCE(MAX(e.id), 0) AS latest FROM SyncEvent e) v "
             + "LEFT JOIN ParkSpot p ON p.street = :street")
-    List<VersionedSpot> findByStreetWithVersion(@Param("street") StreetLocation street);
+    List<VersionedSpot> findByStreet(@Param("street") StreetLocation street);
 
     @Query("SELECT p AS spot, v.latest AS version FROM (SELECT COALESCE(MAX(e.id), 0) AS latest FROM SyncEvent e) v "
             + "LEFT JOIN ParkSpot p ON p.id IS NOT NULL")

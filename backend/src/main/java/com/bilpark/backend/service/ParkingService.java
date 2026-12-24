@@ -715,7 +715,7 @@ public class ParkingService
     public record SpotSnapshot(List<ParkSpot> spots, long version) {}
 
     public SpotSnapshot snapshotByStreet(StreetLocation street) {
-        return snapshot(parkSpotRepository.findByStreetWithVersion(street));
+        return snapshot(parkSpotRepository.findByStreet(street));
     }
 
     public SpotSnapshot snapshotOfAll() {

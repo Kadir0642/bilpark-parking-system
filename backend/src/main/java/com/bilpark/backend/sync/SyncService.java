@@ -30,7 +30,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -81,8 +80,8 @@ public class SyncService implements ChangePublisher {
             }
 
             @Override
-            public boolean outdates(SyncEvent e, SyncViewer viewer) {
-                return changesRights(e, viewer);
+            public SyncViewer viewerAfter(SyncEvent e, SyncViewer viewer) {
+                return SyncService.this.viewerAfter(e, viewer);
             }
         });
     }
@@ -272,13 +271,15 @@ public class SyncService implements ChangePublisher {
         return new SseClient.Frame(e.getId(), e.getType().name(), eventJson(e));
     }
 
-    /** USER_UPDATED with another role or zone: the open stream still filters by the old ones. */
-    private boolean changesRights(SyncEvent e, SyncViewer v) {
+    /** USER_UPDATED may bring another role or zone: from then on the open stream follows the new one. */
+    private SyncViewer viewerAfter(SyncEvent e, SyncViewer v) {
         if (e.getType() != SyncEventType.USER_UPDATED || v.userId() == null
-                || !v.userId().equals(e.getTargetUserId())) return false;
+                || !v.userId().equals(e.getTargetUserId())) return v;
         JsonNode p = mapper.readTree(e.getPayload());
-        Long zoneId = p.path("zoneId").isNumber() ? p.path("zoneId").asLong() : null;
-        return !v.role().name().equals(p.path("role").asString()) || !Objects.equals(v.zoneId(), zoneId);
+        JsonNode zone = p.path("zoneId");
+        JsonNode street = p.path("street");
+        return new SyncViewer(v.userId(), Role.valueOf(p.path("role").asString()),
+                zone.isNumber() ? zone.asLong() : null, street.isString() ? street.asString() : null);
     }
 
     // ---- SSE clients ------------------------------------------------------------------------

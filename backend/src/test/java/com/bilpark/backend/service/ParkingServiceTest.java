@@ -613,7 +613,7 @@ public class ParkingServiceTest {
 
     @Test
     void testGetSpotsByStreet_EmptyListSkipsQueries() {
-        when(parkSpotRepository.findByStreetWithVersion(StreetLocation.CUMHURIYET)).thenReturn(List.of(row(null)));
+        when(parkSpotRepository.findByStreet(StreetLocation.CUMHURIYET)).thenReturn(List.of(row(null)));
         assertTrue(parkingService.getSpotsByStreet(StreetLocation.CUMHURIYET).isEmpty());
         verifyNoInteractions(subscriptionRepository);
         verify(parkingRecordRepository, never()).sumUnpaidRunawayDebtByPlate(any());

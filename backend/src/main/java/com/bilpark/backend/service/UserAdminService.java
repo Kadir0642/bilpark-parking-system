@@ -236,6 +236,7 @@ public class UserAdminService {
         p.put("username", user.getUsername());
         p.put("zoneId", user.getAssignedZone() != null ? user.getAssignedZone().getId() : null);
         p.put("role", user.getRole().name());
+        p.put("street", user.getAssignedZone() != null ? user.getAssignedZone().getStreet().name() : null);
         syncService.userEvent(SyncEventType.USER_UPDATED, user.getId(), p);
     }
 
