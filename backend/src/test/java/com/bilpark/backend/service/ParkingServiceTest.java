@@ -161,7 +161,8 @@ public class ParkingServiceTest {
     void testCheckIn_DataIntegrityViolation_409() {
         when(parkSpotRepository.findByPlateForUpdate("34ABC123")).thenReturn(Optional.empty());
         when(parkSpotRepository.saveAndFlush(any(ParkSpot.class)))
-                .thenThrow(new DataIntegrityViolationException("duplicate key value violates unique constraint"));
+                .thenThrow(new DataIntegrityViolationException("duplicate key", new java.sql.SQLException(
+                        "duplicate key value violates unique constraint \"uk8nyd0a8o0joqc7aaa31r3xeoo\"", "23505")));
 
         ApiException ex = thrown(() ->
                 parkingService.checkInVehicle("34ABC123", "SMALL", StreetLocation.TEVFIK_BEY, "LEFT", null));
@@ -169,6 +170,20 @@ public class ParkingServiceTest {
         assertEquals(HttpStatus.CONFLICT, ex.getStatus());
         assertEquals(ErrorCodes.ALREADY_PARKED, ex.getCode());
         assertFalse(ex.getMessage().contains("constraint"));
+    }
+
+    @Test
+    void testCheckIn_OnlyAPlateDuplicateIsReportedAsAlreadyParked() {
+        when(parkSpotRepository.findByPlateForUpdate("34ABC123")).thenReturn(Optional.empty());
+        for (java.sql.SQLException other : List.of(
+                new java.sql.SQLException("null value in column \"street\"", "23502"),
+                new java.sql.SQLException("violates foreign key constraint", "23503"),
+                new java.sql.SQLException("violates unique constraint \"active_park_spots_pkey\"", "23505"))) {
+            DataIntegrityViolationException fault = new DataIntegrityViolationException("x", other);
+            when(parkSpotRepository.saveAndFlush(any(ParkSpot.class))).thenThrow(fault);
+            assertSame(fault, assertThrows(DataIntegrityViolationException.class, () ->
+                    parkingService.checkInVehicle("34ABC123", "SMALL", StreetLocation.TEVFIK_BEY, "LEFT", null)));
+        }
     }
 
     @Test
@@ -491,7 +506,7 @@ public class ParkingServiceTest {
     @Test
     void testSearchHistory_CleansInput() {
         parkingService.searchHistoryByPlate("34 ab");
-        verify(parkingRecordRepository).findByLicensePlateContainingOrderByEntryTimeDesc("34AB");
+        verify(parkingRecordRepository).findTop200ByLicensePlateContainingOrderByEntryTimeDesc("34AB");
     }
 
     // --- Officer zone restriction ---

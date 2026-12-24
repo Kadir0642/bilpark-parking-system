@@ -37,7 +37,7 @@ class ShiftServiceTest {
     void setUp() {
         repo = mock(ShiftRepository.class);
         audit = mock(AuditService.class);
-        service = new ShiftService(repo, Clock.system(com.bilpark.backend.config.ClockConfig.ZONE), audit);
+        service = new ShiftService(repo, mock(com.bilpark.backend.repository.UserRepository.class), Clock.system(com.bilpark.backend.config.ClockConfig.ZONE), audit);
         store.clear();
         long[] ids = {0};
         when(repo.save(any(Shift.class))).thenAnswer(i -> {
@@ -103,7 +103,7 @@ class ShiftServiceTest {
     private ShiftService serviceAt(LocalDateTime at) {
         Clock fixed = Clock.fixed(ZonedDateTime.of(at, com.bilpark.backend.config.ClockConfig.ZONE).toInstant(),
                 com.bilpark.backend.config.ClockConfig.ZONE);
-        return new ShiftService(repo, fixed, audit);
+        return new ShiftService(repo, mock(com.bilpark.backend.repository.UserRepository.class), fixed, audit);
     }
 
     @Test

@@ -3,6 +3,8 @@ package com.bilpark.backend.service;
 import com.bilpark.backend.audit.AuditService;
 import com.bilpark.backend.common.ApiException;
 import com.bilpark.backend.common.ErrorCodes;
+import com.bilpark.backend.common.Overload;
+import com.bilpark.backend.common.RetryLaterException;
 import com.bilpark.backend.dto.TariffRequest;
 import com.bilpark.backend.dto.VehiclePriceRequest;
 import com.bilpark.backend.fee.DaySegment;
@@ -113,16 +115,30 @@ public class TariffService {
 
     /** The tariff that applies right now (activates a due scheduled tariff first). */
     public Tariff current() {
+        activeOrLoad(); // also fills "scheduled": before init() has run neither is known yet
         Tariff s = scheduled;
         if (s != null && isDue(s)) {
             activateDue();
         }
         Tariff a = active;
         if (a == null) {
-            log.warn("No ACTIVE tariff found; using the built-in default.");
-            return defaultTariff();
+            // Never price a vehicle with a built-in tariff: the amount would be wrong without anyone noticing
+            log.error("No ACTIVE tariff in the database, answering 503");
+            throw new RetryLaterException(HttpStatus.SERVICE_UNAVAILABLE, ErrorCodes.SERVICE_UNAVAILABLE,
+                    "Geçerli tarife yüklenemedi. Lütfen birkaç saniye sonra tekrar deneyin.",
+                    Overload.RETRY_AFTER_SECONDS);
         }
         return a;
+    }
+
+    /** The cached ACTIVE tariff; a request that arrives before init() has run loads it. Null when there is none. */
+    private Tariff activeOrLoad() {
+        Tariff a = active;
+        if (a != null) return a;
+        synchronized (this) {
+            if (active == null) tx.executeWithoutResult(s -> refreshCache());
+            return active;
+        }
     }
 
     /** The SCHEDULED tariff, or null. */
@@ -444,7 +460,7 @@ public class TariffService {
             wanted.put(VehicleTypes.LARGE, new TariffVehiclePrice(t, VehicleTypes.LARGE, true,
                     r.getLargeFirstHour(), r.getLargeExtraHour(), r.getSubscriptionLargeMonthly()));
         }
-        Tariff act = active;
+        Tariff act = activeOrLoad();
         if (act != null) {
             for (TariffVehiclePrice p : act.getPrices()) {
                 wanted.computeIfAbsent(p.getVehicleType(), c -> new TariffVehiclePrice(t, c, p.isEnabled(),
@@ -511,7 +527,7 @@ public class TariffService {
         return ApiException.badRequest(ErrorCodes.INVALID_TARIFF, msg);
     }
 
-    /** Same values as the Flyway V3 seed (the tariff hard-coded before stage 3). */
+    /** Seed for an empty table only (H2 tests; Flyway V3 inserts the same values). Never used to price a vehicle. */
     private Tariff defaultTariff() {
         LocalDateTime now = LocalDateTime.now(clock);
         Tariff t = new Tariff();

@@ -2,8 +2,10 @@ package com.bilpark.backend.controller;
 
 import com.bilpark.backend.model.ParkSpot;
 import com.bilpark.backend.model.ParkingRecord;
+import com.bilpark.backend.model.ParkingStatus;
 import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.DeviceIds;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.common.PlateLookupRateLimiter;
@@ -100,15 +102,22 @@ public class ParkingController {
             @RequestParam @jakarta.validation.constraints.NotBlank(message = "Plaka boş olamaz.") String plate,
             @RequestParam StreetLocation street,
             @RequestParam(defaultValue = "SMALL") String type,
-            @RequestParam(defaultValue = "LEFT") String side,
+            @RequestParam(defaultValue = "LEFT") @jakarta.validation.constraints.Size(max = 255, message = "Geçersiz taraf.") String side,
             @RequestParam(required = false) Long zoneId,
             @RequestParam(required = false) String checkInRequestId,
             @RequestParam(required = false) String clientEntryTime,
             @RequestParam(defaultValue = "false") boolean foreignPlate,
             @RequestParam(required = false) String foreignCountryCode,
             java.security.Principal principal) {
-        return ResponseEntity.ok(parkingService.checkInVehicle(plate, type, street, side, zoneId,
-                currentUser(principal), checkInRequestId, clientEntryTime, foreignPlate, foreignCountryCode));
+        com.bilpark.backend.model.User actor = currentUser(principal);
+        try {
+            return ResponseEntity.ok(parkingService.checkInVehicle(plate, type, street, side, zoneId,
+                    actor, checkInRequestId, clientEntryTime, foreignPlate, foreignCountryCode));
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            // The service answers the two real duplicates itself. Anything left (audit row, event, commit) is a server
+            // fault: the general 409 would make the app drop the queued entry, so it goes out as 500.
+            throw new IllegalStateException("Check-in could not be stored", e);
+        }
     }
 
     // paymentMethod: CASH (default) | POS | SUBSCRIPTION; ONLINE is reserved
@@ -190,9 +199,14 @@ public class ParkingController {
     }
 
     // GET /api/parking/history?street=TEVFIK_BEY — Last 50 records for a street
+    //   [&status=RUNAWAY]  only the runaways, newest 200; no other status is accepted
     @GetMapping("/history")
-    public List<ParkingRecord> getHistory(@RequestParam StreetLocation street) {
-        return parkingService.getHistoryByLocation(street);
+    public List<ParkingRecord> getHistory(@RequestParam StreetLocation street,
+                                          @RequestParam(required = false) ParkingStatus status) {
+        if (status != null && status != ParkingStatus.RUNAWAY) {
+            throw ApiException.badRequest(ErrorCodes.BAD_REQUEST, "Geçersiz parametre değeri: status (yalnız RUNAWAY).");
+        }
+        return parkingService.getHistoryByLocation(street, status);
     }
 
     // GET /api/parking/history/search?plate=34ABC
@@ -235,6 +249,15 @@ public class ParkingController {
         ));
     }
 
+    private static java.time.LocalDate day(String name, String value) {
+        try {
+            return Days.parse(value);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw ApiException.badRequest(ErrorCodes.BAD_REQUEST,
+                    "Geçersiz tarih (" + name + "): yyyy-MM-dd biçiminde olmalıdır.");
+        }
+    }
+
     // --- BI Endpoints for Admin Dashboard ---
     
     // GET /api/parking/bi/income-summary?start=2026-01-01&end=2026-12-31
@@ -248,8 +271,8 @@ public class ParkingController {
         java.time.LocalDateTime customEnd = null;
         
         if (start != null && end != null) {
-            customStart = java.time.LocalDate.parse(start).atStartOfDay();
-            customEnd = java.time.LocalDate.parse(end).plusDays(1).atStartOfDay();
+            customStart = day("start", start).atStartOfDay();
+            customEnd = day("end", end).plusDays(1).atStartOfDay();
         }
 
         // Daily
@@ -320,8 +343,8 @@ public class ParkingController {
             @RequestParam(required = false) String start, 
             @RequestParam(required = false) String end) {
         if (start != null && end != null) {
-            java.time.LocalDateTime customStart = java.time.LocalDate.parse(start).atStartOfDay();
-            java.time.LocalDateTime customEnd = java.time.LocalDate.parse(end).plusDays(1).atStartOfDay();
+            java.time.LocalDateTime customStart = day("start", start).atStartOfDay();
+            java.time.LocalDateTime customEnd = day("end", end).plusDays(1).atStartOfDay();
             return parkingService.getRecordsByDateRange(customStart, customEnd);
         }
         return parkingService.getLast100Records();

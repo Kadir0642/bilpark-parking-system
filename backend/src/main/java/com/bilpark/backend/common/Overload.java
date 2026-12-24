@@ -1,6 +1,10 @@
 package com.bilpark.backend.common;
 
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.PessimisticLockException;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.dao.ConcurrencyFailureException;
 
 import java.io.IOException;
 import java.sql.SQLException;
@@ -35,6 +39,25 @@ public final class Overload {
                     || n.equals("org.springframework.transaction.CannotCreateTransactionException")
                     || n.equals("org.hibernate.exception.JDBCConnectionException")) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when the database refused the work only because of other transactions at that moment: lock wait, deadlock,
+     * serialisation failure or a version check. Nothing was committed, so the same request can simply be sent again.
+     */
+    public static boolean isTransientConflict(Throwable ex) {
+        int depth = 0;
+        for (Throwable t = ex; t != null && depth < 20; t = t.getCause() == t ? null : t.getCause(), depth++) {
+            if (t instanceof ConcurrencyFailureException || t instanceof OptimisticLockException
+                    || t instanceof PessimisticLockException || t instanceof LockTimeoutException) return true;
+            if (t instanceof SQLException sql && sql.getSQLState() != null) {
+                switch (sql.getSQLState()) {
+                    case "40001", "40P01", "55P03" -> { return true; }
+                    default -> { }
+                }
             }
         }
         return false;

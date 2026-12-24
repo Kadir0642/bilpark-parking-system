@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
 /**
  * System user (field officer or admin).
@@ -14,6 +15,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @Entity
 @Table(name = "users")
+@DynamicUpdate // write only the changed columns: an admin edit must not write back an old password
 // Evicts the user from the auth cache on every change (password, active, role, zone)
 @EntityListeners(com.bilpark.backend.auth.UserCacheEvictionListener.class)
 public class User {
