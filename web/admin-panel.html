@@ -2452,7 +2452,8 @@
     const LIVE_EVENTS = ['HELLO', 'HEARTBEAT', 'RESET', 'VEHICLE_ENTERED', 'VEHICLE_EXITED', 'VEHICLE_RUNAWAY', 'TARIFF_UPDATED', 'VEHICLE_TYPES_UPDATED', 'USER_DEACTIVATED',
         'USER_UPDATED', 'VEHICLE_CANCELLED', 'RECORD_CANCELLED', 'LICENSE_UPDATED', 'NOTIFICATION_CREATED'];
     const WATCHDOG_MS = 60000;
-    const live = { gen: 0, stopped: true, es: null, version: 0, userId: null, state: 'idle', retry: 0, fails: 0, watchdog: null, reconnect: null, vehicleTimer: null, catching: false };
+    const live = { gen: 0, stopped: true, es: null, version: 0, userId: null, state: 'idle', retry: 0, fails: 0, watchdog: null, reconnect: null, vehicleTimer: null, catching: false,
+        gap: false, head: 0, epoch: 0 }; // gap: kaçan olay var · head: görülen en yeni sürüm · epoch: RESET sayacı
 
     function liveStop() {
         if (window.Bildirimler) Bildirimler.stop();
@@ -2465,6 +2466,7 @@
         [fails, retryAt, lastRun].forEach(o => Object.keys(o).forEach(k => delete o[k]));
         needCatchUp = false;
         lastGoodTime = null;
+        live.gap = false; live.head = 0;
         debtApi = null; openDebt = null; openList = null; runawayPage = 0; runawayPages = 1;
         live.state = 'idle';
     }
@@ -2476,7 +2478,10 @@
     async function syncVersion() {
         try {
             const res = await fetchWithAuth(`${CONFIG.BASE_URL}/api/sync`);
-            if (res.ok) { const d = await res.json(); if (d && d.version != null) live.version = d.version; }
+            if (res.ok) {
+                const d = await res.json();
+                if (d && d.version != null) { live.version = live.head = d.version; live.gap = false; }
+            }
         } catch (e) { if (e.name === 'AuthError') throw e; }
     }
 
@@ -2582,22 +2587,25 @@
         setLive('online'); // bağlantı canlı; verinin zamanı yalnız veri yüklenince ilerler
         let d = {};
         try { d = ev.data ? JSON.parse(ev.data) : {}; } catch (e) { return; }
+        if (d.version > live.head) live.head = d.version;
         if (name === 'HELLO') {
             if (d.userId != null) live.userId = d.userId;
             if (!live.version && d.version) live.version = d.version;
         } else if (name === 'HEARTBEAT') {
-            if (d.version > live.version) catchUp(); // kaçan olay olabilir
+            if (d.version > live.version) { live.gap = true; catchUp(); } // kaçan olay olabilir
         } else if (name === 'RESET') {
+            live.epoch++; live.gap = false; live.head = 0; // yoldaki sync yanıtı artık geçersiz
             fullReload();
         } else {
-            applyEvent(d);
+            applyEvent(d, true);
         }
     }
 
-    function applyEvent(d) {
+    // fromStream: akıştan gelen olay. Kaçan olay varken imleci ilerletmez; yoksa /sync aradakileri "eski" sayıp atlar.
+    function applyEvent(d, fromStream) {
         if (d.version != null) {
             if (d.version <= live.version) return;
-            live.version = d.version;
+            if (!(fromStream && live.gap)) live.version = d.version;
         }
         const p = d.payload || {};
         switch (d.type) {
@@ -2645,15 +2653,20 @@
         if (live.catching) return;
         if (tabHidden()) { needCatchUp = true; return; }
         live.catching = true;
-        const gen = live.gen;
+        const gen = live.gen, epoch = live.epoch;
         try {
-            for (let i = 0; i < 10 && gen === live.gen; i++) {
-                const res = await fetchWithAuth(`${CONFIG.BASE_URL}/api/sync?since=${live.version}`);
+            for (let i = 0; i < 10; i++) {
+                const since = live.version;
+                const res = await fetchWithAuth(`${CONFIG.BASE_URL}/api/sync?since=${since}`);
                 if (!res.ok) break;
                 const d = await res.json();
+                if (gen !== live.gen || epoch !== live.epoch) break; // oturum değişti ya da RESET: eski yanıt atılır
                 if (d.resetRequired) { await fullReload(); break; }
-                (d.events || []).forEach(applyEvent);
-                if (!d.hasMore) { if (d.version > live.version) live.version = d.version; break; }
+                (d.events || []).forEach(e => applyEvent(e));
+                if (d.hasMore) continue;
+                if (d.version > live.version) live.version = d.version;
+                if (live.head <= live.version) { live.gap = false; break; }
+                if (live.version <= since) break; // ilerleme yok: sonraki kalp atışı yeniden dener
             }
         } catch (e) { /* bir sonraki sinyalde tekrar denenir */ }
         live.catching = false;

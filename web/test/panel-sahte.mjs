@@ -30,7 +30,7 @@ export function freshState() {
     years: [], income: [],
     open: { totalDebt: 0, content: [], totalElements: 0, totalPages: 0 }, // null: eski sunucu (404)
     spots: [], shifts: [], cancelled: [], tariffs: [], tariffCurrent: {}, vehicleTypes: [], streets: [],
-    fail: {}, delay: {},
+    fail: {}, delay: {}, missed: [], // missed: yalnız /api/sync?since= ile gelen olaylar
   };
 }
 
@@ -44,7 +44,10 @@ export async function startFake(root = WEB) {
   const api = (u) => {
     const s = fake.state, p = u.pathname;
     switch (p) {
-      case '/api/sync': return [{ version: fake.version, events: [], hasMore: false }];
+      case '/api/sync': {
+        const since = u.searchParams.get('since');
+        return [{ version: fake.version, events: since ? s.missed.filter((e) => e.version > Number(since)) : [], hasMore: false }];
+      }
       case '/api/events/ticket': return [{ ticket: 't' }];
       case '/api/parking/spots': return [s.spots];
       case '/api/parking/bi/income-by-type/details': return [s.income];
@@ -88,6 +91,7 @@ export async function startFake(root = WEB) {
       req.on('close', () => { fake.streams = fake.streams.filter((x) => x !== res); });
       return;
     }
+    const early = u.pathname === '/api/sync' ? api(u) : null; // yanıt isteğin geldiği andaki durumu taşır
     if (fake.state.delay[u.pathname]) await sleep(fake.state.delay[u.pathname]);
     const f = fake.state.fail[u.pathname];
     if (f) return json(res, f.body || { error: 'Sunucu hatası (test).', code: 'INTERNAL_ERROR' }, f.status || 500, f.headers || {});
@@ -96,7 +100,7 @@ export async function startFake(root = WEB) {
       return res.end('test');
     }
     if (req.method === 'POST' && /\/api\/admin\/fiscal-years\/\d+\/archive$/.test(u.pathname)) return json(res, {});
-    const [body, status] = api(u);
+    const [body, status] = early || api(u);
     json(res, body, status || 200);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

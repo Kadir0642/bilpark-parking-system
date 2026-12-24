@@ -293,6 +293,76 @@ test('401: giriş ekranına dönülür, sonrasında yeniden deneme yapılmaz', a
   await page.done();
 });
 
+// ---- Kaçırılan olaylar ----
+
+// Akıştan düşen olay: yalnız /api/sync?since= ile gelir; kalp atışı sürümün ilerlediğini söyler
+function miss(type) {
+  const event = { type, version: ++fake.version, payload: {} };
+  fake.state.missed.push(event);
+  return event;
+}
+function live(type) {
+  fake.push(type);
+  fake.state.missed.push({ type, version: fake.version, payload: {} });
+}
+const syncSince = (from) => fake.hits(/^\/api\/sync$/, from).filter((e) => e.search.includes('since='));
+
+test('sync yoldayken akıştan gelen daha yeni olay aradaki olayı yutmaz', async () => {
+  const page = await fake.open('');
+  fake.state.delay['/api/sync'] = 1000;
+  const from = fake.log.length;
+  miss('VEHICLE_RUNAWAY');
+  fake.heartbeat();
+  assert.ok(await waitFor(() => syncSince(from).length >= 1, 5000));
+  live('VEHICLE_ENTERED'); // sync yanıtından önce gelir
+  assert.ok(await waitFor(() => fake.hits(OPEN, from).length >= 1, 8000), 'kaçan kaçak olayı borcu tazeler');
+  assert.ok(await waitFor(async () => (await page.evaluate('live.version')) === fake.version && !(await page.evaluate('live.gap')), 8000), 'imleç yetişir');
+  await page.done();
+});
+
+test('sync alınamazsa sonraki kalp atışında, gizli sekmede görününce aradaki olay yine alınır', async () => {
+  const page = await fake.open('');
+  fake.state.fail['/api/sync'] = { status: 500 };
+  let from = fake.log.length;
+  miss('VEHICLE_RUNAWAY');
+  fake.heartbeat();
+  assert.ok(await waitFor(() => syncSince(from).length >= 1, 5000));
+  await sleep(300);
+  live('VEHICLE_ENTERED');
+  await sleep(300);
+  fake.state.fail = {};
+  fake.heartbeat();
+  assert.ok(await waitFor(() => fake.hits(OPEN, from).length >= 1, 8000), 'başarısız sync sonrası');
+
+  await sleep(5000);
+  await page.evaluate(() => window.__hide(true));
+  from = fake.log.length;
+  miss('VEHICLE_RUNAWAY');
+  fake.heartbeat();
+  live('VEHICLE_ENTERED');
+  await sleep(500);
+  await page.evaluate(() => window.__hide(false));
+  assert.ok(await waitFor(() => fake.hits(OPEN, from).length >= 1, 8000), 'gizli sekme sonrası');
+  await page.done();
+});
+
+test('RESET\'ten önce başlamış sync yanıtı atılır', async () => {
+  const page = await fake.open('');
+  fake.state.delay['/api/sync'] = 1500;
+  const from = fake.log.length;
+  fake.version += 40;
+  miss('VEHICLE_RUNAWAY');
+  fake.heartbeat();
+  assert.ok(await waitFor(() => syncSince(from).length >= 1, 5000));
+  fake.version = 3; // sunucu sıfırlandı; yeni sürüm yanıtı eski sync yanıtından önce gelir
+  fake.state.missed = [];
+  delete fake.state.delay['/api/sync'];
+  fake.streams.forEach((r) => r.write('event: RESET\ndata: {}\n\n'));
+  await sleep(5000);
+  assert.equal(await page.evaluate('live.version'), 3, 'eski yanıt imleci ileri atmaz');
+  await page.done();
+});
+
 // ---- Kayıt sınırı ve Excel ----
 
 test('son 100 kayıt: tablo ve düğme bunu söyler; daha azında not yok', async () => {
