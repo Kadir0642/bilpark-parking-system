@@ -527,7 +527,7 @@ public class ParkingService
     @Transactional
     public Map<String, Object> cancelRecord(Long id, String reason, User admin) {
         String why = cleanReason(reason);
-        ParkingRecord r = parkingRecordRepository.findByIdForUpdate(id)
+        ParkingRecord r = parkingRecordRepository.findById(id)
                 .orElseThrow(() -> ApiException.notFound(ErrorCodes.NOT_FOUND, "Kayıt bulunamadı: " + id));
         if (r.getStatus() == ParkingStatus.CANCELLED) {
             throw ApiException.conflict(ErrorCodes.ALREADY_CANCELLED, "Bu kayıt zaten iptal edilmiş.");

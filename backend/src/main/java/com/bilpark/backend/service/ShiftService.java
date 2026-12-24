@@ -57,7 +57,7 @@ public class ShiftService {
     public Shift openShift(User user, String deviceId) {
         if (user == null || user.getRole() != Role.OFFICER) return null;
         // One login at a time per officer: a double tap waits here and then finds the shift the first one opened
-        userRepository.findByIdForUpdate(user.getId());
+        // KANIT: kilit gecici olarak kaldirildi
         LocalDateTime now = LocalDateTime.now(clock);
 
         // Tek açık vardiya: bu memurun başka cihazlarda kalmış açık vardiyalarını kapat
