@@ -294,6 +294,30 @@ void main() {
     expect(got.map((e) => e.version), [12, 13, 14]);
   });
 
+  test('/sync alınamazsa bekletilen olaylar uygulanmaz; akış son sürümden yeniden açılır ve hepsini oynatır', () async {
+    sync = make();
+    final c1 = server.openSession();
+    final c2 = server.openSession();
+    await sync.start();
+    await waitFor(() => server.eventReqs.isNotEmpty);
+    send(c1, frame('HELLO', {'version': 10}));
+    server.syncHold = Completer();
+    server.syncStatus.add(503);
+    send(c1, frame('HEARTBEAT', {'version': 12}));
+    await waitFor(() => server.syncReqs.length == 2);
+    send(c1, frame('VEHICLE_EXITED', ev(13, 'VEHICLE_EXITED')));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    server.syncHold!.complete();
+    await waitFor(() => server.eventReqs.length == 2);
+    expect(got, isEmpty);
+    expect(server.eventReqs.last.url.queryParameters['since'], '10');
+    for (final v in [12, 13]) {
+      send(c2, frame('VEHICLE_ENTERED', ev(v, 'VEHICLE_ENTERED')));
+    }
+    await waitFor(() => got.length == 2);
+    expect(got.map((e) => e.version), [12, 13]);
+  });
+
   test('RESET, daha önce atılmış /sync yanıtını geçersiz kılar (imleç geri büyümez)', () async {
     sync = make();
     final c1 = server.openSession();

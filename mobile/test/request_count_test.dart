@@ -43,7 +43,8 @@ void main() {
       Future<void> elapse(int seconds) async {
         for (var i = 0; i < seconds; i++) {
           await t.pump(const Duration(seconds: 1));
-          if (i % 25 == 24) s.heartbeat();
+          await t.runAsync(() => Future<void>.value()); // akış iptali kök bölgede biter; önceki istemci onu bekler
+          s.second();
         }
       }
 

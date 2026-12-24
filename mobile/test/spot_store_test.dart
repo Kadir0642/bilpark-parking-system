@@ -151,6 +151,14 @@ void main() {
       expect(plates(), isEmpty);
     });
 
+    test('plaka yeniden girmişse eski kalışın geç gelen yanıtı yenisini silmez (eski sunucu: çıkış kimliksiz)', () {
+      list([], null);
+      store.onEvent(ev(12, 'EXITED', {'plate': 'A'})); // 1 numaralı kalış çıktı, kimliği bilinmiyor
+      list([spot(2, 'A')], null);
+      store.ownCheckIn(spot(1, 'A'));
+      expect(store.rows.map(SpotStore.idOf), [2]);
+    });
+
     test('kendi çıkışımız, uçuştaki eski listeyle geri gelmez', () {
       list([spot(1, 'A')], 10);
       final t = store.beginList();

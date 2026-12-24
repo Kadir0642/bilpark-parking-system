@@ -120,8 +120,9 @@ class StreetFeed {
   /// Oturum başladı (ilk `/sync` alındı) ya da RESET geldi: bilinenler sıfırlanır, liste baştan alınır.
   void resync() {
     _epochAt = _now();
+    final inFlight = store.listInFlight;
     store.reset();
-    _gate.request(now: true);
+    if (!inFlight) _gate.request(now: true); // uçuştaki istek yanıtını atıp yenisini kendisi ister
   }
 
   /// Art arda gelen istekler tek okumada birleşir; liste ekranda değilse ekrana dönülünce yapılır.
@@ -161,7 +162,7 @@ class StreetFeed {
       final r = await _fetch(street, background: background);
       if (_disposed) return;
       final ok = store.completeList(ticket, r.rows.whereType<Map>().map(Map<String, dynamic>.from), r.version);
-      if (!ok) return; // RESET araya girdi; yenisi zaten istendi
+      if (!ok) return _once(background: background); // RESET araya girdi: yanıt atıldı
       _failures = 0;
       _lastBusy = false;
       _lastListAt = _now();
@@ -172,6 +173,7 @@ class StreetFeed {
     } on ApiException catch (e) {
       _failures++;
       _lastBusy = e.isBusy;
+      if (!background && !store.listInFlight) requestList(); // RESET araya girdi ve elle yenileme başarısız oldu
       rethrow;
     } finally {
       store.failList(ticket); // tamamlandıysa etkisiz

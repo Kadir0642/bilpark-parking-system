@@ -79,8 +79,8 @@ void main() {
 
   testWidgets('yeni sunucu: bir araç girince yalnızca onun kartı çizilir', (t) async {
     final s = FakeBackend();
-    for (var i = 0; i < 6; i++) {
-      s.enter('34AAA10$i');
+    for (var i = 0; i < 4; i++) {
+      s.enter('34AAA10$i', side: i.isEven ? 'LEFT' : 'RIGHT');
     }
     await withOfficer(t, s, () async {
       await t.tap(find.text('Cadde'));

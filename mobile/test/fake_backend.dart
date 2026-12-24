@@ -80,6 +80,13 @@ class FakeBackend {
 
   void deactivate(String user) => _publish('USER_DEACTIVATED', {'userId': 2, 'username': user}, scope: 'USER');
 
+  int _seconds = 0;
+
+  /// Bir saniye geçti: 25 sn'de bir yaşam sinyali.
+  void second() {
+    if (++_seconds % 25 == 0) heartbeat();
+  }
+
   void heartbeat() {
     for (final s in _streams) {
       s.add(_frame('HEARTBEAT', {'version': version}));
@@ -124,7 +131,7 @@ class FakeBackend {
             });
           case '/events':
             late final StreamController<List<int>> c;
-            c = StreamController<List<int>>(onCancel: () => _streams.remove(c));
+            c = StreamController<List<int>>(onCancel: () async => _streams.remove(c));
             _streams.add(c);
             c.add(_frame('HELLO', {'version': version}));
             final since = int.parse(q['since']!);

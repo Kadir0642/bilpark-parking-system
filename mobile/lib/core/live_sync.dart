@@ -120,6 +120,8 @@ class LiveSync {
   int _failures = 0;
   bool _paused = false;
   Object? _catching; // süren eksik tamamlamanın kimliği; yoksa null
+  void Function(Object error)? _breakStream; // açık akışı hatayla bitirir
+  bool _broken = false; // akış bitiriliyor: kapanana kadar gelen kareler işlenmez
   final List<SyncEvent> _held = []; // /sync uçuştayken akıştan gelen olaylar
   int _epoch = 0; // başlangıç ve RESET'te artar; öncesinde atılmış /sync yanıtı kullanılmaz
   final Set<http.Client> _clients = {};
@@ -195,6 +197,7 @@ class LiveSync {
     _sleepC = null;
     _catching = null;
     _held.clear();
+    _breakStream?.call(_Failure('durduruldu'));
     for (final cl in _clients.toList()) {
       cl.close();
     }
@@ -362,17 +365,22 @@ class LiveSync {
   }
 
   /// HEARTBEAT ilerideyse kaçan olayları alır. Yanıt gelene kadar akıştan gelen yeni olaylar bekletilir: önce onlar
-  /// işlenseydi imleç ilerler, yanıttaki daha eski (kaçmış) olay "yinelenen" sanılıp atılırdı.
+  /// işlenseydi imleç ilerler, yanıttaki daha eski (kaçmış) olay "yinelenen" sanılıp atılırdı. Yanıt alınamazsa
+  /// bekletilenler de atılır ve akış son sürümden yeniden açılır.
   Future<void> _catchUp(int gen) async {
     if (_catching != null) return;
     final me = _catching = Object();
     try {
-      while (_alive(gen)) {
+      while (true) {
         final epoch = _epoch;
         final r = await _getSync(cursor.value);
-        if (!_alive(gen) || epoch != _epoch) return;
+        if (!_alive(gen) || !identical(_catching, me)) return;
+        if (epoch != _epoch) break; // araya RESET girdi: yanıt eski
         final v = (r['version'] as num?)?.toInt();
-        if (r['resetRequired'] == true) return _restartFrom(v ?? cursor.value ?? 0, SyncReload.reset);
+        if (r['resetRequired'] == true) {
+          _restartFrom(v ?? cursor.value ?? 0, SyncReload.reset);
+          break;
+        }
         final evs = r['events'];
         var got = 0;
         if (evs is List) {
@@ -384,17 +392,21 @@ class LiveSync {
           }
         }
         if (r['hasMore'] == true && got > 0) continue;
-        if (v != null && _held.isEmpty) cursor.raiseTo(v);
+        if (v != null) cursor.raiseTo(v);
         _touch();
-        return;
+        break;
       }
-    } finally {
-      if (identical(_catching, me)) {
-        _catching = null;
-        final held = List.of(_held);
-        _held.clear();
-        held.forEach(_deliver);
-      }
+      _catching = null;
+      final held = List.of(_held);
+      _held.clear();
+      held.forEach(_deliver);
+    } catch (e) {
+      if (!_alive(gen) || !identical(_catching, me)) return;
+      _catching = null;
+      _held.clear();
+      if (e is _Unauthorized && await _confirmUnauthorized(gen)) return;
+      _broken = true;
+      _breakStream?.call(e is _Failure ? e : _Failure('sync: $e'));
     }
   }
 
@@ -422,19 +434,24 @@ class LiveSync {
     StreamSubscription<String>? sub;
     Timer? watchdog;
     final done = Completer<void>();
+    void end(Object error) {
+      if (!done.isCompleted) done.completeError(error);
+    }
+
+    _breakStream = end;
+    _broken = false;
     try {
       final uri = Uri.parse('$apiBase/events').replace(queryParameters: {'since': '${cursor.value ?? 0}'});
       final req = http.Request('GET', uri)..headers.addAll(await _headers(stream: true));
       final resp = await client.send(req).timeout(heartbeatTimeout);
       if (!_alive(gen)) return;
+      if (_broken) throw _Failure('eksikler alınamadı');
       if (resp.statusCode == 401) throw _Unauthorized();
       if (resp.statusCode != 200) throw _Failure('events ${resp.statusCode}', retryAfter: _retryAfterOf(resp));
 
       void arm() {
         watchdog?.cancel();
-        watchdog = Timer(heartbeatTimeout, () {
-          if (!done.isCompleted) done.completeError(_Failure('kare gelmedi'));
-        });
+        watchdog = Timer(heartbeatTimeout, () => end(_Failure('kare gelmedi')));
       }
 
       arm();
@@ -453,7 +470,7 @@ class LiveSync {
       sub = resp.stream.transform(utf8.decoder).transform(const LineSplitter()).listen(
         (line) {
           arm();
-          if (!_alive(gen)) return;
+          if (!_alive(gen) || _broken) return;
           if (line.isEmpty) {
             dispatch();
           } else if (line.startsWith(':')) {
@@ -471,9 +488,7 @@ class LiveSync {
             // id: alanı gerekmiyor; sürüm veri içinde taşınıyor
           }
         },
-        onError: (Object e) {
-          if (!done.isCompleted) done.completeError(e);
-        },
+        onError: end,
         onDone: () {
           if (!done.isCompleted) done.complete();
         },
@@ -481,8 +496,9 @@ class LiveSync {
       );
       await done.future;
     } finally {
+      if (_breakStream == end) _breakStream = null;
       watchdog?.cancel();
-      await sub?.cancel();
+      unawaited(sub?.cancel()); // beklenmez: yeniden bağlanma kapanışın bitmesine bağlı değildir
       _release(client);
     }
   }
@@ -512,9 +528,7 @@ class LiveSync {
             v > (cursor.value ?? 0) &&
             (last == null || now.difference(last) >= heartbeatCatchUpMinInterval)) {
           _lastHeartbeatCatchUp = now;
-          unawaited(_catchUp(gen).catchError((Object e) async {
-            if (e is _Unauthorized) await _confirmUnauthorized(gen);
-          }));
+          unawaited(_catchUp(gen));
         }
         break;
       case 'RESET':

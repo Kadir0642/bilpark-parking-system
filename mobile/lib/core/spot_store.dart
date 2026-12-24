@@ -103,6 +103,8 @@ class SpotStore {
     final key = _keyOf(spot);
     final old = _rows[key];
     if (old != null && _same(old, spot)) return;
+    // Aynı plakanın daha büyük kimlikli satırı varsa plaka yeniden girmiştir; geç gelen bu satır eskidir
+    if (id != null && _rows.values.any((r) => r['currentPlate'] == spot['currentPlate'] && (idOf(r) ?? 0) > id)) return;
     _rows.removeWhere((k, r) => k != key && r['currentPlate'] == spot['currentPlate']);
     _rows[key] = spot;
     _changed();

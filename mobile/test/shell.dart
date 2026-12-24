@@ -22,7 +22,7 @@ import 'session_support.dart';
 Future<void> elapse(WidgetTester t, FakeBackend s, Duration d) async {
   for (var i = 0; i < d.inSeconds; i++) {
     await t.pump(const Duration(seconds: 1));
-    if (i % 25 == 24) s.heartbeat();
+    s.second();
   }
 }
 

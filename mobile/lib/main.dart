@@ -210,7 +210,6 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     unawaited(exitJournal.checkOpen()); // sonucu belirsiz ödeme/kaçak sunucudan sorulur (yalnızca okuma)
     unawaited(_confirmSession());
     _feed.onOnline();
-    if (TariffStore.current.value == null) TariffStore.load(); // açılışta alınamamış olabilir
     // Bağlantı yokken çekilemeyen veriler
     if (_dirty.intersection(_dataOf(_index)).isNotEmpty) _gate.request();
   }
@@ -335,13 +334,13 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
         _ => {_Data.runaways},
       };
 
-  /// [tab] sekmesinin kirli (ve [includeAged] ise eskimiş ya da bağlantı kopukken ziyaret edilen) verilerini çeker.
+  /// [tab] sekmesinin kirli (ve [includeAged] ise eskimiş ya da canlı bağlantı yokken ziyaret edilen) verilerini çeker.
   /// [includeAged] kullanıcının ekrana dönüşüdür; değilse arka plan okumasıdır (sunucu yoğunken yinelenmez).
   /// Çekilemeyen veri kirli kalır; hata döner.
   Future<ApiException?> _flushTab(int tab, {required bool includeAged}) async {
     if (!mounted) return null;
     final now = DateTime.now();
-    final aged = includeAged && liveSync.status.value != LiveStatus.online;
+    final aged = includeAged && liveSync.status.value == LiveStatus.offline;
     final todo = <_Data>{};
     for (final t in _dataOf(tab)) {
       final last = _fetchedAt[t];
