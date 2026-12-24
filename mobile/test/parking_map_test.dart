@@ -11,6 +11,7 @@ import 'package:bilpark/core/live_sync.dart';
 import 'package:bilpark/core/theme.dart';
 import 'package:bilpark/screens/parking_map_screen.dart';
 import 'package:bilpark/widgets/plate_badge.dart';
+import 'feed_host.dart';
 
 /// Sahte sunucu: check-in yanıtı ve bağlantı durumu test içinden değiştirilir.
 class _Fake {
@@ -25,6 +26,7 @@ class _Fake {
           final q = req.url.queryParameters;
           checkIns.add(q);
           final spot = {
+            'id': 100 + checkIns.length,
             'currentPlate': q['plate'],
             'currentType': q['type'],
             'entryTime': DateTime.now().toIso8601String(),
@@ -44,7 +46,7 @@ class _Fake {
 
 Widget _host() => MaterialApp(
       theme: BilParkTheme.light(),
-      home: const Scaffold(body: ParkingMapScreen(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi')),
+      home: Scaffold(body: FeedHost((f) => ParkingMapScreen(feed: f, streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi'))),
     );
 
 void _setup(WidgetTester tester, {double w = 720, double h = 1600}) {

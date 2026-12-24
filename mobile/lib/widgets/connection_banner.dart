@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
+import '../core/constants.dart';
 import '../core/entry_queue.dart';
 import '../core/format.dart';
 import '../core/live_sync.dart';
@@ -93,7 +94,7 @@ class LiveConnectionBanner extends StatelessWidget {
           valueListenable: entryQueue.items,
           builder: (_, q, _) => ValueListenableBuilder<bool>(
             valueListenable: ApiClient.serverBusy,
-            builder: (_, busy, _) => ConnectionBanner(status: st, lastSync: ls, pending: pending + q.length, busy: busy),
+            builder: (_, busy, _) => ConnectionBanner(status: st, lastSync: ls, pending: pending + q.where((e) => AppConstants.isMine(e.username)).length, busy: busy),
           ),
         ),
       ),

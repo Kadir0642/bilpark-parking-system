@@ -11,10 +11,11 @@ import 'package:bilpark/core/api_client.dart';
 import 'package:bilpark/core/constants.dart';
 import 'package:bilpark/core/entry_queue.dart';
 import 'package:bilpark/core/live_sync.dart';
-import 'package:bilpark/core/spot_events.dart';
+import 'package:bilpark/core/street_feed.dart';
 import 'package:bilpark/core/theme.dart';
 import 'package:bilpark/screens/dashboard_screen.dart';
 import 'package:bilpark/screens/parking_map_screen.dart';
+import 'feed_host.dart';
 
 const _json = {'content-type': 'application/json; charset=utf-8'};
 
@@ -41,6 +42,8 @@ SyncEvent _entered(int v, String plate) => SyncEvent(
       'side': 'RIGHT',
       'entryTime': '2026-11-26T10:06:00',
       'hasSubscription': false,
+      'spotId': v,
+      'spot': {..._spot(plate), 'id': v, 'side': 'RIGHT', 'accumulatedDebt': 0.0},
     });
 
 /// /parking/filter yanıtı [hold] ile bekletilebilir (yalnızca bir sonraki istek için).
@@ -97,34 +100,14 @@ Future<void> _teardown(WidgetTester tester) async {
 
 Widget _map() => MaterialApp(
       theme: BilParkTheme.light(),
-      home: const Scaffold(body: ParkingMapScreen(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi')),
+      home: Scaffold(
+          body: FeedHost(
+              (f) => ParkingMapScreen(feed: f, streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi'))),
     );
 
+StreetFeed _feed(WidgetTester tester) => tester.state<FeedHostState>(find.byType(FeedHost)).feed;
+
 void main() {
-  group('SpotFetchGuard', () {
-    test('çekme sırasında gelen çıkış yanıta yeniden uygulanır; giriş de eklenir; sonraki çekme etkilenmez', () {
-      final g = SpotFetchGuard();
-      final a = g.begin();
-      g.record(_exited(1, '34AAA111'));
-      g.record(_entered(2, '34ZZZ999'));
-      final out = g.finish(a, [_spot('34AAA111'), _spot('34BBB222')]);
-      expect(out.map((s) => s['currentPlate']), ['34BBB222', '34ZZZ999']);
-
-      // Yeni çekme eski olayları görmez
-      final b = g.begin();
-      expect(g.finish(b, [_spot('34AAA111')]).map((s) => s['currentPlate']), ['34AAA111']);
-    });
-
-    test('iptal edilen çekmenin kayıtları atılır (birikme yok)', () {
-      final g = SpotFetchGuard();
-      final a = g.begin();
-      g.record(_exited(1, 'X'));
-      g.cancel(a);
-      final resp = [_spot('X')];
-      expect(identical(g.finish(a, resp), resp), isTrue);
-    });
-  });
-
   testWidgets('harita: uçuştaki GET sonradan gelen çıkışı ezmez (çıkan araç canlanmaz), giriş korunur', (tester) async {
     _setup(tester);
     final api = _Api();
@@ -135,12 +118,13 @@ void main() {
 
       final gate = Completer<http.Response>();
       api.hold = gate;
-      final fetch = state.fetchActiveVehicles(); // istek çıktı, yanıt bekliyor
+      final feed = _feed(tester);
+      final fetch = feed.refresh(); // istek çıktı, yanıt bekliyor
       await tester.pump(const Duration(milliseconds: 10));
 
       // Çekme başladıktan SONRA: biri çıktı, biri girdi
-      state.applyEvent(_exited(5, '34AAA111'));
-      state.applyEvent(_entered(6, '34ZZZ999'));
+      feed.onEvent(_exited(5, '34AAA111'));
+      feed.onEvent(_entered(6, '34ZZZ999'));
 
       // Eski anlık görüntü gelir: çıkan araç hâlâ içinde, yeni giren yok
       gate.complete(http.Response(jsonEncode([_spot('34AAA111'), _spot('34BBB222')]), 200, headers: _json));
@@ -158,21 +142,24 @@ void main() {
     await http.runWithClient(() async {
       await tester.pumpWidget(MaterialApp(
         theme: BilParkTheme.light(),
-        home: const Scaffold(body: DashboardScreen(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi')),
+        home: Scaffold(
+            body: FeedHost(
+                (f) => DashboardScreen(feed: f, streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi'))),
       ));
       await tester.pump(const Duration(milliseconds: 300));
-      final state = tester.state<DashboardScreenState>(find.byType(DashboardScreen));
+      final feed = _feed(tester);
 
       final gate = Completer<http.Response>();
       api.hold = gate;
-      final fetch = state.refresh(summary: false, vehicleTypes: false);
+      final fetch = feed.refresh();
       await tester.pump(const Duration(milliseconds: 10));
-      state.applyEvent(_exited(5, '34AAA111'));
+      feed.onEvent(_exited(5, '34AAA111'));
       gate.complete(http.Response(jsonEncode([_spot('34AAA111'), _spot('34BBB222')]), 200, headers: _json));
       await fetch;
       await tester.pump();
 
-      expect(state.activeVehicleCount, 1); // eski görüntüdeki 2 değil
+      expect(find.text('1'), findsOneWidget); // karttaki araç sayısı; eski görüntüdeki 2 değil
+      expect(find.text('Sol 1 · Sağ 0'), findsOneWidget);
       await _teardown(tester);
     }, api.client);
   });

@@ -9,9 +9,8 @@ import '../core/format.dart';
 import '../core/license.dart';
 import '../core/live_sync.dart';
 import '../core/plate.dart';
-import '../core/refresh_coalescer.dart';
-import '../core/spot_events.dart';
-import '../core/spot_list.dart';
+import '../core/spot_store.dart';
+import '../core/street_feed.dart';
 import '../core/tariff.dart';
 import '../core/theme.dart';
 import '../core/vehicle_types.dart';
@@ -24,11 +23,16 @@ import '../widgets/entry_sheet.dart';
 import '../widgets/license_banner.dart';
 import '../widgets/plate_badge.dart';
 import '../widgets/search_field.dart';
+import '../widgets/stale_list_note.dart';
 import '../widgets/status_badge.dart';
+import '../widgets/vehicle_card.dart';
 import 'plate_scanner_screen.dart';
 import 'vehicle_detail_screen.dart';
 
 class ParkingMapScreen extends StatefulWidget {
+  /// İçerideki araçlar.
+  final StreetFeed feed;
+
   /// Sunucudaki cadde kodu (TEVFIK_BEY ...)
   final String streetCode;
 
@@ -37,36 +41,19 @@ class ParkingMapScreen extends StatefulWidget {
   final int? zoneId;
   final String? zoneName;
 
-  const ParkingMapScreen({super.key, required this.streetCode, required this.streetName, this.zoneId, this.zoneName});
+  const ParkingMapScreen({super.key, required this.feed, required this.streetCode, required this.streetName, this.zoneId, this.zoneName});
 
   @override
   State<ParkingMapScreen> createState() => ParkingMapScreenState();
 }
 
-class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAliveClientMixin {
-  static const Duration _longStay = Duration(hours: 3);
+class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
+  /// Ekrandaki araçlar (depodan).
+  List<SpotRow> get activeVehicles => widget.feed.rows.value;
 
-  List<dynamic> activeVehicles = [];
-  Timer? _clock; // kart sürelerini yerelde yeniler (ağ yok)
+  final ValueNotifier<int> _clock = ValueNotifier(0); // kart sürelerini yerelde yeniler (ağ yok)
+  Timer? _clockTimer;
   Timer? _pendingTick; // geri alma geri sayımı
-  // Kendi işlemlerimizin (giriş, çıkış, kuyruktan gönderim) yenilemeleri: art arda gelenler en çok 1,5 sn
-  // aralıkla tek GET /parking/filter olur (kuyruk boşalırken her kayıt için ayrı istek gitmez).
-  late final RefreshCoalescer _refresher = RefreshCoalescer(
-      action: () async {
-        await fetchActiveVehicles(background: true);
-        RefreshDeferred.throwIfBusy(lastFetchError);
-      },
-      lead: const Duration(milliseconds: 300),
-      window: const Duration(milliseconds: 1500));
-  final SpotFetchGuard _guard = SpotFetchGuard();
-  final SingleFlight<void> _flight = SingleFlight(); // liste okumaları üst üste binmez
-
-  /// Son liste okumasının hatası (başarılıysa null).
-  ApiException? lastFetchError;
-  /// Testlerde sahte saat için (üretimde DateTime.now).
-  @visibleForTesting
-  static DateTime Function() clockNow = DateTime.now;
-  DateTime? _lastFetch; // son GET /parking/filter başlangıcı (aynı anda gelen yinelenen yenilemeyi atlamak için)
   StreamSubscription<EntrySendResult>? _queueSub;
   StreamSubscription<ExitEvent>? _exitSub;
   final GlobalKey _actionsKey = GlobalKey(); // alttaki düğme sütunu: bildirimler bunun üstünde kalır
@@ -83,55 +70,46 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   @override
   void initState() {
     super.initState();
-    fetchActiveVehicles();
-    // Veri yalnızca olay gelince yenilenir; bu zamanlayıcı sadece süreleri yeniden çizer
-    _clock = Timer.periodic(const Duration(seconds: 30), (t) {
-      if (mounted) setState(() {});
-    });
-    // Canlı olaylar (SSE) ve yeniden yükleme istekleri MainContainer'dan gelir: tek yerde birleştirilir,
-    // yalnızca görünen ekran yenilenir (applyEvent / fetchActiveVehicles).
-    TariffStore.current.addListener(_onTariff);
+    WidgetsBinding.instance.addObserver(this);
+    _startClock();
+    widget.feed.rows.addListener(_onChange);
+    widget.feed.known.addListener(_onChange);
+    TariffStore.current.addListener(_onChange);
     _queueSub = entryQueue.results.listen(_onQueueResult);
-    entryQueue.items.addListener(_onPendingWork);
+    entryQueue.items.addListener(_onChange);
     _exitSub = exitJournal.events.listen(_onExitEvent);
-    exitJournal.items.addListener(_onPendingWork);
+    exitJournal.items.addListener(_onChange);
   }
 
-  void _onPendingWork() {
+  void _startClock() => _clockTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => _clock.value++);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _clock.value++; // arka planda geçen süre hemen görünsün
+      _startClock();
+    } else if (state != AppLifecycleState.inactive) {
+      _clockTimer?.cancel();
+      _clockTimer = null;
+    }
+  }
+
+  void _onChange() {
     if (mounted) setState(() {});
-  }
-
-  void _onTariff() {
-    if (mounted) setState(() {});
-  }
-
-  /// Canlı araç olayını listeye doğrudan uygular (ağ yok): çıkan/kaçan araç silinir, giren araç eklenir.
-  /// Bu bölgenin olayı değilse hiçbir şey yapmaz. Değişiklik olduysa true.
-  bool applyEvent(SyncEvent e) {
-    final mine = widget.zoneId != null ? e.zoneId == widget.zoneId : e.street == widget.streetCode;
-    if (!mine) return false;
-    _guard.record(e); // uçuştaki GET /parking/filter yanıtına da uygulanır
-    final next = applyVehicleEvent(activeVehicles, e);
-    if (identical(next, activeVehicles)) return false;
-    if (mounted) setState(() => activeVehicles = next);
-    return true;
-  }
-
-  /// Yenilemeyi ~300 ms geciktirir; art arda gelen tetikler tek GET /parking/filter olur.
-  void scheduleRefresh() {
-    if (!mounted) return;
-    _refresher.request();
   }
 
   @override
   void dispose() {
-    _refresher.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    widget.feed.rows.removeListener(_onChange);
+    widget.feed.known.removeListener(_onChange);
     _queueSub?.cancel();
-    entryQueue.items.removeListener(_onPendingWork);
+    entryQueue.items.removeListener(_onChange);
     _exitSub?.cancel();
-    exitJournal.items.removeListener(_onPendingWork);
-    TariffStore.current.removeListener(_onTariff);
-    _clock?.cancel();
+    exitJournal.items.removeListener(_onChange);
+    TariffStore.current.removeListener(_onChange);
+    _clockTimer?.cancel();
+    _clock.dispose();
     _pendingTick?.cancel();
     _search.dispose();
     // Bekleyen ödeme/kaçak bu ekrana bağlı değildir: exitJournal geri alma süresini kendisi yürütür ve gönderir.
@@ -139,41 +117,11 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   }
 
   // --- API İŞLEMLERİ ---
-  /// [minAge]: son çekme bundan yeniyse sunucuya gitmez (kendi işlemimizin yenilemesi ile olay yenilemesi çakışınca).
-  /// Dönüş: istek gerçekten yapıldı mı (false: [minAge] yüzünden atlandı; çağıran isterse yeniden zamanlar).
-  /// [background]: canlı olay kaynaklı tazeleme; sunucu yoğunken yeniden denenmez.
-  Future<bool> fetchActiveVehicles({bool userTriggered = false, Duration? minAge, bool background = false}) async {
-    final last = _lastFetch;
-    if (minAge != null && last != null && clockNow().difference(last) < minAge) return false;
-    try {
-      await _flight.run(() => _fetchOnce(background));
-      lastFetchError = null;
-    } on ApiException catch (e) {
-      lastFetchError = e;
-      // Bağlantı durumunu canlı senkron bandı gösterir; yalnızca kullanıcı işleminden sonraki hata bildirilir
-      if (userTriggered && mounted && !e.isUnauthorized) {
-        _showSnack('Liste yenilenemedi: ${e.message}', tone: BadgeTone.danger);
-      }
-    }
-    return true;
-  }
-
-  Future<void> _fetchOnce(bool background) async {
-    if (!mounted) return;
-    _lastFetch = clockNow();
-    final id = _guard.begin();
-    try {
-      var list = await fetchSpotList(_backendStreetEnum, background: background);
-      if (!mounted) return;
-      if (widget.zoneId != null) {
-        list = list.where((spot) => spot['zone'] != null && spot['zone']['id'] == widget.zoneId).toList();
-      }
-      // Çekme sırasında gelen çıkış/giriş olayları yanıta yeniden uygulanır (çıkan araç canlanmasın)
-      final reconciled = _guard.finish(id, list);
-      setState(() => activeVehicles = reconciled);
-    } finally {
-      _guard.cancel(id);
-    }
+  /// Görevli listeyi aşağı çekti. Kendi işlemlerimiz ve canlı olaylar listeyi istek atmadan günceller.
+  Future<void> _pull() async {
+    final e = await widget.feed.refresh();
+    if (e == null || e.isUnauthorized || !mounted) return;
+    _showSnack('Liste şu an yenilenemedi. Bağlantı gelince kendiliğinden yenilenir.');
   }
 
   void _showSnack(String msg, {BadgeTone? tone, Duration duration = const Duration(seconds: 4), SnackBarAction? action}) {
@@ -223,11 +171,12 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     }
     // Önce diske yazılır, sonra gönderilir. Geçici hatada AYNI requestId ile kuyrukta kalır: istek ulaşmışsa
     // sunucu tekrarı çift kayıt yapmaz.
+    final sentAt = DateTime.now();
     final r = await entryQueue.submit(entry);
+    if (r.kind == DirectKind.sent) widget.feed.checkedIn(r.body, sentAt: sentAt); // yanıt tam satırdır, liste istenmez
     switch (r.kind) {
       case DirectKind.sent:
         _showSnack('${entry.plate} sokağa eklendi.', tone: BadgeTone.success);
-        scheduleRefresh();
         _warnDebt(entry.plate, r.body);
       case DirectKind.queued:
         if (r.error!.isUnauthorized) return; // giriş ekranına dönülüyor; kayıt yeniden girişte gönderilir
@@ -238,7 +187,7 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
         final e = r.error!;
         // 409 ALREADY_PARKED / 400 INVALID_PLATE: sunucunun mesajı olduğu gibi gösterilir
         _showSnack(e.message, tone: BadgeTone.danger, duration: const Duration(seconds: 6));
-        if (e.code == 'ALREADY_PARKED') scheduleRefresh();
+        if (e.code == 'ALREADY_PARKED') widget.feed.requestList(); // eldeki liste gerçeği göstermiyor olabilir
         // Tip tarifede pasifleşmiş/bilinmiyor: liste tazelenir, görevli güncel seçeneklerle tekrar dener
         if (e.code == 'VEHICLE_TYPE_INACTIVE' || e.code == 'UNKNOWN_VEHICLE_TYPE') VehicleTypeStore.load();
     }
@@ -270,22 +219,14 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
       case EntryResultKind.sent:
         if (!mine) return;
         _showSnack('$plate sokağa eklendi.', tone: BadgeTone.success);
-        scheduleRefresh();
         _warnDebt(plate, r.body);
       case EntryResultKind.conflict || EntryResultKind.rejected:
         // Kayıt "gönderilemeyenler" listesinde duruyor ve üstteki bantta görünüyor (hangi caddede olursa olsun)
         _showSnack('$plate girişi sisteme geçmedi. Üstteki sarı banda dokunun.', duration: const Duration(seconds: 7));
-        if (mine) scheduleRefresh();
     }
   }
 
   // --- GERİ ALINABİLİR İŞLEMLER (Ödeme Al / Kaçtı) ---
-  /// Tarifeden canlı tahmin; tarife yoksa null.
-  double? _estimate(String type, DateTime entry) {
-    final t = TariffStore.current.value;
-    return t == null ? null : estimateFee(t, type, entry, DateTime.now()).fee;
-  }
-
   /// Detay sayfasında yöntem seçilip "Ödemeyi al" basıldığında: sayfa onay özetidir, ayrı diyalog yoktur.
   /// [amount] detay sayfasının gösterdiği sunucu tutarıdır (abonelikte 0).
   void _payFromDetail(dynamic vehicle, String method, double amount) {
@@ -297,7 +238,7 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     if (!mounted || exitJournal.openFor(plate, vehicle['entryTime']) != null) return;
     final type = vehicle['currentType'] ?? 'SMALL';
     final entry = DateTime.tryParse('${vehicle['entryTime']}')?.toLocal();
-    final debt = entry == null ? null : _estimate(type, entry);
+    final debt = entry == null ? null : VehicleCard.estimate(type, entry);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -383,8 +324,6 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
         };
         _showSnack('$plate: $text', duration: const Duration(seconds: 7));
     }
-    // Sonuç belirsizse okuma da büyük olasılıkla başarısız olur; diğer durumlarda liste eskimiştir
-    if (i.state != ExitState.unknown || e.kind != ExitEventKind.problem) scheduleRefresh();
   }
 
   // --- ARAÇ GİRİŞİ (alt sayfa) ---
@@ -405,7 +344,8 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
         vehicle: vehicle,
         onPay: (method, amount) => _payFromDetail(vehicle, method, amount),
         onRunaway: () => _requestRunaway(vehicle),
-        onCancelled: scheduleRefresh,
+        onCancelled: (done) =>
+            done ? widget.feed.left(SpotStore.idOf(vehicle as SpotRow)) : widget.feed.requestList(),
       ),
     ));
   }
@@ -467,93 +407,24 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     );
   }
 
+  // Kart, aracın satırı ve süren işlemi değişmedikçe AYNI widget nesnesidir; Flutter aynı nesneyi yeniden çizmez.
+  // Böylece yeni giren araç yalnızca kendi kartını çizdirir.
+  final Map<Object, VehicleCard> _cards = {};
+
+  static Object _keyOf(SpotRow r) => SpotStore.idOf(r) ?? '${r['currentPlate']}';
+
   Widget _buildCarCard(dynamic vehicle) {
     if (vehicle == null) return const SizedBox.shrink();
     if (vehicle is PendingEntry) return _buildQueuedCard(vehicle);
-    final c = context.bp;
-    final plate = '${vehicle['currentPlate'] ?? '-'}';
-    final entry = DateTime.tryParse('${vehicle['entryTime']}')?.toLocal(); // bozuk satır kartı düşürmesin
-    final inside = entry == null ? null : DateTime.now().difference(entry);
-    final isLong = inside != null && inside >= _longStay;
-    final open = exitJournal.openFor(plate, vehicle['entryTime']);
-    final isPending = open != null;
-    final isSub = vehicle['hasSubscription'] == true;
-    final debt = vehicle['accumulatedDebt'];
-    final est = isSub ? 0.0 : entry == null ? null : _estimate((vehicle['currentType'] ?? 'SMALL').toString(), entry);
-    final feeText = isSub ? 'Abone' : (est == null ? '—' : formatMoney(est));
-
-    // Öncelik: bekleyen işlem > abone > uzun kalış
-    final Color border = isPending ? c.warning : (isSub ? c.sub : (isLong ? c.warning : c.border));
-    final Color bg = isPending ? c.warningSoft : (isSub ? c.subSoft : c.surface);
-    final Color durColor = isLong ? c.warning : c.text2;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 6),
-      child: Semantics(
-        button: true,
-        child: Material(
-          color: bg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(BpSize.rMd), side: BorderSide(color: border, width: 2)),
-          child: InkWell(
-            customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(BpSize.rMd)),
-            onTap: open == null
-                ? () => showSpotDetails(vehicle)
-                : (open.state == ExitState.unknown ? Attention.open : null),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 104),
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Flexible(
-                            child: FittedBox(
-                                fit: BoxFit.scaleDown, child: PlateBadge(plate,
-                                    foreign: vehicle['foreignPlate'] == true,
-                                    countryCode: parseCountryCode(vehicle['foreignCountryCode'])))),
-                        const SizedBox(width: 4),
-                        Icon(iconForCode(vehicle['currentType']), size: 20, color: c.text2),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        Flexible(
-                          child: Text(inside == null ? '—' : formatDurationText(inside),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: durColor)),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(feeText,
-                            style: TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.w800, color: isSub && !isPending ? c.onSubSoft : null)),
-                      ],
-                    ),
-                    if (isPending || (debt is num && debt > 0) || isSub) ...[
-                      const SizedBox(height: 6),
-                      Wrap(spacing: 4, runSpacing: 4, children: [
-                        if (open != null)
-                          StatusBadge(open.state == ExitState.unknown ? 'Kontrol ediliyor' : 'Ödeme sürüyor',
-                              tone: BadgeTone.warning),
-                        if (debt is num && debt > 0) StatusBadge('Eski borç ${formatMoney(debt)}', tone: BadgeTone.danger),
-                        if (isSub) const StatusBadge('Abone', tone: BadgeTone.sub),
-                      ]),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+    final row = vehicle as SpotRow;
+    final open = exitJournal.openFor('${row['currentPlate'] ?? '-'}', row['entryTime']);
+    final old = _cards[_keyOf(row)];
+    if (old != null && identical(old.vehicle, row) && identical(old.open, open)) return old;
+    return _cards[_keyOf(row)] = VehicleCard(
+      vehicle: row,
+      open: open,
+      clock: _clock,
+      onTap: open == null ? () => showSpotDetails(row) : (open.state == ExitState.unknown ? Attention.open : null),
     );
   }
 
@@ -643,6 +514,9 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
       ..._applyFilters(all.where((v) => v['side'] == 'RIGHT').toList()),
     ];
 
+    final keys = {for (final v in all) _keyOf(v)};
+    _cards.removeWhere((k, _) => !keys.contains(k));
+
     // Hangi taraf daha uzunsa, otoparkın uzunluğu o kadar olacak! (Sınırsız Büyüme)
     final int rowCount = max(leftVehicles.length, rightVehicles.length);
     final title = zoneTitle(widget.streetName, widget.zoneName);
@@ -717,10 +591,14 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
                   ],
                 ),
               ),
+              StaleListNote(feed: widget.feed, padding: const EdgeInsets.fromLTRB(12, 4, 12, 4)),
               Expanded(
-                child: rowCount == 0
+                child: RefreshIndicator(
+                  onRefresh: _pull,
+                  child: rowCount == 0
                     ? _buildEmpty(c, all.isEmpty)
                     : ListView.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(6, 0, 6, 180),
                         itemCount: rowCount,
                         itemBuilder: (context, index) {
@@ -805,20 +683,32 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   }
 
   Widget _buildEmpty(BilParkColors c, bool streetEmpty) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(streetEmpty ? Icons.local_parking : Icons.search_off, size: 56, color: c.borderStrong),
-            const SizedBox(height: 12),
-            Text(
-              streetEmpty ? 'Sokak boş. Araç eklemek için “Plaka tara” veya + düğmesini kullanın.' : 'Aramanıza uyan araç yok.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 16, color: c.text2),
+    final known = widget.feed.known.value;
+    final (icon, text) = switch (streetEmpty) {
+      false => (Icons.search_off, 'Aramanıza uyan araç yok.'),
+      // Liste hiç alınamadıysa "sokak boş" denmez; giriş yine de yapılabilir
+      true when !known => (
+          Icons.cloud_off_outlined,
+          'Araç listesi henüz alınamadı. Bağlantı gelince görünecek. Araç girişi yapabilirsiniz.'
+        ),
+      true => (Icons.local_parking, 'Sokak boş. Araç eklemek için “Plaka tara” veya + düğmesini kullanın.'),
+    };
+    return LayoutBuilder(
+      builder: (_, box) => SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(), // boşken de aşağı çekip yenilenebilsin
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(32, 32, 32, 96),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 56, color: c.borderStrong),
+                const SizedBox(height: 12),
+                Text(text, textAlign: TextAlign.center, style: TextStyle(fontSize: 16, color: c.text2)),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

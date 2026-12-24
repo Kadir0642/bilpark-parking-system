@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bilpark/core/api_client.dart';
+import 'package:bilpark/core/street_feed.dart';
 import 'package:bilpark/core/theme.dart';
 import 'package:bilpark/screens/dashboard_screen.dart';
 import 'package:bilpark/widgets/entry_sheet.dart';
@@ -41,6 +42,9 @@ void _setView(WidgetTester tester, Size physical, {double dpr = 2, double keyboa
 }
 
 Future<void> _pumpDashboard(WidgetTester tester, {double textScale = 1.0, VoidCallback? onManual}) async {
+  final feed = StreetFeed(street: 'S1');
+  addTearDown(feed.dispose);
+  final key = GlobalKey<DashboardScreenState>();
   await tester.pumpWidget(MaterialApp(
     theme: BilParkTheme.light(),
     builder: (context, child) => MediaQuery(
@@ -48,9 +52,10 @@ Future<void> _pumpDashboard(WidgetTester tester, {double textScale = 1.0, VoidCa
       child: child!,
     ),
     home: Scaffold(
-      body: DashboardScreen(streetCode: 'S1', streetName: 'Cadde', onManualEntry: onManual, onScanPlate: () {}),
+      body: DashboardScreen(key: key, feed: feed, streetCode: 'S1', streetName: 'Cadde', onManualEntry: onManual, onScanPlate: () {}),
     ),
   ));
+  key.currentState!.refreshSummary();
   await tester.pump(const Duration(milliseconds: 100));
   await tester.pump(const Duration(milliseconds: 100));
 }

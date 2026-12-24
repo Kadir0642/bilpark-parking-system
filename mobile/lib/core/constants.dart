@@ -14,6 +14,10 @@ class AppConstants {
   static String? currentRole;
   static Map<String, dynamic>? assignedZone; // ADMIN için null
 
+  /// Telefonda bekleyen kayıt bu oturumun kullanıcısına mı ait? Ortak telefonda başkasının kaydı onun adıyla bekler:
+  /// gönderilmez, sorgulanmaz, silinmez. Sahibi yazılmamış (eski sürüm) kayıt herkesindir.
+  static bool isMine(String? username) => currentUser == null || username == null || username == currentUser;
+
   // --- Auth Helpers ---
   static void clearAuth() {
     currentUser = null;

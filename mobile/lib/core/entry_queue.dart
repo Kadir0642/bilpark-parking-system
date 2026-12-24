@@ -118,7 +118,10 @@ class EntrySendResult {
   final PendingEntry entry;
   final dynamic body; // başarıda sunucu yanıtı (accumulatedDebt için)
   final String? message;
-  const EntrySendResult(this.kind, this.entry, {this.body, this.message});
+
+  /// İsteğin gönderildiği an.
+  final DateTime sentAt;
+  const EntrySendResult(this.kind, this.entry, {this.body, this.message, required this.sentAt});
 }
 
 enum DirectKind {
@@ -281,15 +284,14 @@ class EntryQueue {
 
   Future<void>? _flushing;
 
+  /// Bu kullanıcının aynı plakalı bekleyen girişi var mı? Başkasının bekleyen kaydı yeni girişi engellemez: o kayıt
+  /// ancak sahibi giriş yapınca gider ve araç o zamana kadar sunucuda görünmez.
   bool contains(String plate) {
     final p = normalizePlate(plate);
-    return items.value.any((e) => e.plate == p) || _direct.any((e) => e.plate == p);
+    return mine.any((e) => e.plate == p);
   }
 
-  bool _ownedByCurrentUser(PendingEntry e) {
-    final user = AppConstants.currentUser;
-    return user == null || e.username == null || e.username == user;
-  }
+  bool _ownedByCurrentUser(PendingEntry e) => AppConstants.isMine(e.username);
 
   /// Kayıt 24 saatten eski ve görevli henüz karar vermedi: gönderilmez, sorulur.
   bool needsDecision(PendingEntry e) =>
@@ -386,6 +388,7 @@ class EntryQueue {
   Future<DiscardResult> discard(String requestId) async {
     final e = items.value.where((x) => x.requestId == requestId).firstOrNull;
     if (e == null) return DiscardResult.done;
+    if (!_ownedByCurrentUser(e)) return DiscardResult.writeFailed; // ekranda düğmesi yok
     if (_sendingId == requestId) return DiscardResult.sending;
     final t = e.createdAt.toLocal();
     final traced = await _trace.add(LocalTrace(
@@ -406,10 +409,10 @@ class EntryQueue {
   }
 
   /// "Gönderilemeyenler"deki kaydı görevlinin isteğiyle aynı requestId ve saatle yeniden kuyruğa alır.
-  /// false: aynı plaka zaten beklemede ya da diske yazılamadı (kayıt listede kalır).
+  /// false: aynı plaka zaten beklemede, kayıt başkasının ya da diske yazılamadı (kayıt listede kalır).
   Future<bool> requeue(UnsentEntry u) async {
     await _ensureLoaded();
-    if (contains(u.entry.plate)) return false;
+    if (!AppConstants.isMine(u.entry.username) || contains(u.entry.plate)) return false;
     final e = u.entry.withUser(AppConstants.currentUser ?? u.entry.username);
     items.value = [...items.value, e];
     if (!await _persist()) {
@@ -466,6 +469,7 @@ class EntryQueue {
         if (_stopped || !items.value.any((x) => x.requestId == e.requestId)) continue;
       }
       _sendingId = e.requestId;
+      final sentAt = _now();
       try {
         final body = await _send(e.toQuery(withEntryTime: true));
         sentAny = true;
@@ -473,7 +477,7 @@ class EntryQueue {
         await remove(e.requestId);
         // Listeye yazılıp kuyruktan silinemeden uygulama öldüyse kayıt iki yerdedir; artık kabul edildi
         await unsent.remove(e.requestId);
-        _emit(EntrySendResult(EntryResultKind.sent, e, body: body));
+        _emit(EntrySendResult(EntryResultKind.sent, e, body: body, sentAt: sentAt));
       } on ApiException catch (ex) {
         final s = ex.statusCode;
         if (s == 401) return; // oturum: kayıtlar kalır; giriş yapılınca / öne gelince denenir
@@ -495,13 +499,14 @@ class EntryQueue {
         sentAny = true; // sunucuya gitti (reddedildi): sonrakinden önce yine de bekle
         if (s == 409 && ex.code == 'DUPLICATE_REQUEST') {
           await remove(e.requestId);
-          _emit(EntrySendResult(EntryResultKind.sent, e)); // zaten işlenmiş
+          _emit(EntrySendResult(EntryResultKind.sent, e, sentAt: sentAt)); // zaten işlenmiş
           continue;
         }
         // Önce kalıcı listeye, sonra kuyruktan: arada uygulama ölürse kayıt en az bir yerde durur
         if (!await unsent.add(UnsentEntry.of(e, ex))) continue; // yazılamadı: kuyrukta kalır, aşağıda yeniden denenir
         await remove(e.requestId);
-        _emit(EntrySendResult(s == 409 ? EntryResultKind.conflict : EntryResultKind.rejected, e, message: ex.message));
+        _emit(EntrySendResult(s == 409 ? EntryResultKind.conflict : EntryResultKind.rejected, e,
+            message: ex.message, sentAt: sentAt));
       } finally {
         _sendingId = null;
       }

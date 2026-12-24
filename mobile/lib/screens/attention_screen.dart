@@ -115,22 +115,18 @@ class _AttentionScreenState extends State<AttentionScreen> {
   Widget _exitCard(ExitIntent i) {
     final busy = _busy.contains(i.id);
     final other = _otherUser(i.username);
-    // Başkasının işlemini bu kullanıcı kaydedemez: tahsilat yanlış kişiye yazılır
-    final text = other != null && i.state == ExitState.notSaved
-        ? 'Bu işlem henüz sisteme geçmedi. $other giriş yapınca tamamlayabilir.'
-        : i.explanation;
     return _card(
       key: ValueKey('exit-${i.id}'),
       plate: PlateBadge(i.plate, foreign: i.foreign, countryCode: i.countryCode),
       title: '${i.summary} · ${_when(i.createdAt)}',
-      text: text,
+      text: i.explanation,
       other: other,
       busy: busy,
       buttons: [
         TextButton(onPressed: busy ? null : () => _dismissExit(i), child: const Text('Kaldır')),
         if (i.state == ExitState.unknown)
           FilledButton(style: _small, onPressed: busy ? null : () => _checkExit(i), child: const Text('Şimdi kontrol et')),
-        if (i.state == ExitState.notSaved && i.retryable && other == null)
+        if (i.state == ExitState.notSaved && i.retryable)
           _write((ro) => FilledButton(
               style: _small,
               onPressed: busy || ro ? null : () => _retryExit(i),
@@ -197,14 +193,12 @@ class _AttentionScreenState extends State<AttentionScreen> {
       text: old
           ? 'Bu giriş bir günden eski. Araç hâlâ buradaysa “Şimdi gönder”e, gittiyse “Sil”e basın. '
               'Gönderirseniz giriş saati şimdiki saat olur.'
-          : other != null
-              ? '$other giriş yapınca kendiliğinden gönderilecek.'
-              : 'Bağlantı gelince kendiliğinden gönderilecek. Beklemeniz yeterli.',
+          : 'Bağlantı gelince kendiliğinden gönderilecek. Beklemeniz yeterli.',
       other: other,
       busy: busy,
       buttons: [
         TextButton(onPressed: busy ? null : () => _deleteQueued(e), child: const Text('Sil')),
-        if (old && other == null)
+        if (old)
           _write((ro) => FilledButton(
               style: _small,
               onPressed: busy || ro ? null : () => entryQueue.confirmOld(e.requestId),
@@ -218,8 +212,7 @@ class _AttentionScreenState extends State<AttentionScreen> {
 
   Widget _write(Widget Function(bool readOnly) b) => ReadOnlyGate(builder: (_, ro) => b(ro));
 
-  static String? _otherUser(String? username) =>
-      username == null || AppConstants.currentUser == null || username == AppConstants.currentUser ? null : username;
+  static String? _otherUser(String? username) => AppConstants.isMine(username) ? null : username;
 
   /// Bugünse "14:32", değilse "22 Ara 14:32".
   static String _when(DateTime utc) {
@@ -228,6 +221,8 @@ class _AttentionScreenState extends State<AttentionScreen> {
     return today ? formatHm(t) : '${formatDayMonth(t)} ${formatHm(t)}';
   }
 
+  /// [other]: kayıt başka görevlinin. Bu kullanıcı onu gönderemez (tahsilat yanlış kişiye yazılır) ve silemez;
+  /// yalnızca kime ait olduğu gösterilir.
   Widget _card({
     required Key key,
     required Widget plate,
@@ -253,11 +248,8 @@ class _AttentionScreenState extends State<AttentionScreen> {
               children: [plate, Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))],
             ),
             const SizedBox(height: 8),
-            Text(text, style: const TextStyle(fontSize: 16, height: 1.3)),
-            if (other != null) ...[
-              const SizedBox(height: 4),
-              Text('İşlemi yapan: $other', style: TextStyle(fontSize: 14, color: c.text2)),
-            ],
+            Text(other == null ? text : '$other bu telefonda giriş yapınca tamamlanacak. Sizin bir şey yapmanız gerekmiyor.',
+                style: TextStyle(fontSize: 16, height: 1.3, color: other == null ? null : c.text2)),
             const SizedBox(height: 4),
             Wrap(
               alignment: WrapAlignment.end,
@@ -265,7 +257,7 @@ class _AttentionScreenState extends State<AttentionScreen> {
               spacing: 8,
               children: [
                 if (busy) const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5)),
-                ...buttons,
+                if (other == null) ...buttons,
               ],
             ),
           ],
@@ -277,6 +269,11 @@ class _AttentionScreenState extends State<AttentionScreen> {
   Widget _section(String title) => Padding(
         padding: const EdgeInsets.only(top: 6, bottom: 8),
         child: Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: context.bp.text2)),
+      );
+
+  static (List<T>, List<T>) _split<T>(List<T> all, String? Function(T) owner) => (
+        [for (final x in all) if (AppConstants.isMine(owner(x))) x],
+        [for (final x in all) if (!AppConstants.isMine(owner(x))) x],
       );
 
   @override
@@ -299,10 +296,15 @@ class _AttentionScreenState extends State<AttentionScreen> {
             child: ListenableBuilder(
               listenable: Attention.changes,
               builder: (context, _) {
-                final exits = Attention.exits;
-                final unsent = unsentEntries.items.value;
-                final queued = entryQueue.items.value;
-                if (exits.isEmpty && unsent.isEmpty && queued.isEmpty) {
+                final (exits, otherExits) = _split(Attention.exits, (i) => i.username);
+                final (unsent, otherUnsent) = _split(unsentEntries.items.value, (u) => u.entry.username);
+                final (queued, otherQueued) = _split(entryQueue.items.value, (e) => e.username);
+                final others = [
+                  ...otherExits.map(_exitCard),
+                  ...otherUnsent.map(_unsentCard),
+                  ...otherQueued.map(_queuedCard),
+                ];
+                if (exits.isEmpty && unsent.isEmpty && queued.isEmpty && others.isEmpty) {
                   return Center(
                     child: Padding(
                       padding: const EdgeInsets.all(32),
@@ -317,6 +319,7 @@ class _AttentionScreenState extends State<AttentionScreen> {
                     if (exits.isNotEmpty) ...[_section('ÖDEME VE KAÇAK'), ...exits.map(_exitCard)],
                     if (unsent.isNotEmpty) ...[_section('GÖNDERİLEMEYEN GİRİŞLER'), ...unsent.map(_unsentCard)],
                     if (queued.isNotEmpty) ...[_section('GÖNDERİLMEYİ BEKLEYEN GİRİŞLER'), ...queued.map(_queuedCard)],
+                    if (others.isNotEmpty) ...[_section('BAŞKA GÖREVLİNİN KAYITLARI'), ...others],
                   ],
                 );
               },

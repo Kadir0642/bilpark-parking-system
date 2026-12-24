@@ -16,11 +16,10 @@ class PendingWork {
   const PendingWork(this.entries, this.exits);
 
   factory PendingWork.current() {
-    final user = AppConstants.currentUser;
     return PendingWork(
         entryQueue.mine,
         exitJournal.items.value
-            .where((i) => i.state != ExitState.closedElsewhere && (user == null || i.username == null || i.username == user))
+            .where((i) => i.state != ExitState.closedElsewhere && AppConstants.isMine(i.username))
             .toList());
   }
 

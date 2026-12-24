@@ -235,9 +235,14 @@ class ExitJournal {
 
   ExitIntent? _find(String id) => items.value.where((i) => i.id == id).firstOrNull;
 
+  /// Ortak telefonda başka görevlinin kaydı onun oturumunu bekler: bu oturumla sorulmaz (başka sahadaki araç "içeride
+  /// değil" görünürdü), gönderilmez, silinmez ve yerine yenisi yazılmaz.
+  static bool _mine(ExitIntent i) => AppConstants.isMine(i.username);
+
   /// Bu kalış için sürmekte olan ya da sonucu bilinmeyen işlem (varken ikinci bir işlem başlatılamaz).
   ExitIntent? openFor(String plate, Object? entryTime) => items.value
       .where((i) =>
+          _mine(i) &&
           i.plate == plate &&
           (i.state == ExitState.waiting || i.state == ExitState.sending || i.state == ExitState.unknown) &&
           (i.entry == null || entryTime == null || i.sameStay(entryTime)))
@@ -286,7 +291,7 @@ class ExitJournal {
     items.value = [
       intent,
       // aynı kalışın daha önce kaydedilememiş işlemi: yenisi onun yerine geçer
-      ...items.value.where((i) => !(i.plate == intent.plate && i.sameStay(intent.entryTime))),
+      ...items.value.where((i) => !(_mine(i) && i.plate == intent.plate && i.sameStay(intent.entryTime))),
     ];
     final stored = await _persist();
     if (_find(intent.id)?.state != ExitState.waiting) return stored; // yazılırken geri alındı ya da hemen gönderildi
@@ -311,7 +316,7 @@ class ExitJournal {
   /// Geri alma süresini beklemeden gönderir.
   Future<void> sendNow(String id) => _single(id, () async {
         final i = _find(id);
-        if (i != null && i.state == ExitState.waiting) await _execute(i);
+        if (i != null && _mine(i) && i.state == ExitState.waiting) await _execute(i);
       });
 
   Future<void> _execute(ExitIntent i) async {
@@ -358,7 +363,7 @@ class ExitJournal {
       if (_stopped) return;
       if (i.state == ExitState.unknown || i.state == ExitState.notSaved) await check(i.id);
     }
-    if (_stopped || !items.value.any((i) => i.state == ExitState.unknown)) {
+    if (_stopped || !items.value.any((i) => _mine(i) && i.state == ExitState.unknown)) {
       _checkFailures = 0;
       return;
     }
@@ -370,7 +375,7 @@ class ExitJournal {
 
   /// Canlı olay: bu plaka çıktı, iptal edildi ya da yeniden girdi. Açık bir kayıt varsa durumu yeniden sorulur.
   void onVehicleEvent(Object? plate) {
-    if (items.value.any((i) => i.plate == plate && (i.state == ExitState.unknown || i.state == ExitState.notSaved))) {
+    if (items.value.any((i) => _mine(i) && i.plate == plate && (i.state == ExitState.unknown || i.state == ExitState.notSaved))) {
       _scheduleCheck(const Duration(milliseconds: 300));
     }
   }
@@ -378,7 +383,7 @@ class ExitJournal {
   /// Tek kaydı sunucudan sorar; ulaşılamazsa durum değişmez.
   Future<void> check(String id) => _single(id, () async {
         final i = _find(id);
-        if (i == null || (i.state != ExitState.unknown && i.state != ExitState.notSaved)) return;
+        if (i == null || !_mine(i) || (i.state != ExitState.unknown && i.state != ExitState.notSaved)) return;
         try {
           await _resolve(i, await _currentStay(i));
         } on ApiException {
@@ -456,7 +461,7 @@ class ExitJournal {
     await _running[id]; // süren sorgu varsa önce o bitsin
     await _single(id, () async {
       var i = _find(id);
-      if (i == null || i.state != ExitState.notSaved || !i.retryable) return;
+      if (i == null || !_mine(i) || i.state != ExitState.notSaved || !i.retryable) return;
       try {
         final stay = await _currentStay(i);
         if (stay == null || !i.sameStay(stay['entryTime'])) return await _resolve(i, stay);
@@ -484,7 +489,7 @@ class ExitJournal {
   Future<bool> dismiss(String id) async {
     final i = _find(id);
     if (i == null) return true;
-    if (i.state == ExitState.waiting || i.state == ExitState.sending) return false;
+    if (!_mine(i) || i.state == ExitState.waiting || i.state == ExitState.sending) return false;
     final note = switch (i.state) {
       ExitState.unknown => 'sonucu bilinmiyordu',
       ExitState.notSaved => 'sunucuda kayıtlı değildi',

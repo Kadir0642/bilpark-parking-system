@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bilpark/core/streets.dart';
+import 'package:bilpark/core/street_feed.dart';
 import 'package:bilpark/core/tariff.dart';
 import 'package:bilpark/core/theme.dart';
 import 'package:bilpark/screens/dashboard_screen.dart';
@@ -62,7 +63,9 @@ void main() {
       'paidStart': '08:00',
       'paidEnd': '22:00',
     });
-    await tester.pumpWidget(_wrap(const DashboardScreen(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi')));
+    final feed = StreetFeed(street: 'TEVFIK_BEY');
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(_wrap(DashboardScreen(feed: feed, streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi')));
     await tester.pump();
     expect(find.text('Otomobil: İlk saat ₺25 · sonraki ₺15'), findsOneWidget);
 

@@ -15,6 +15,7 @@ import '../screens/auth_screen.dart';
 import 'app_info.dart';
 import 'backoff.dart';
 import 'constants.dart';
+import 'session_store.dart';
 
 /// Tüm uygulamanın tek Navigator'ı (401'de ekrandan bağımsız yönlendirme için).
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -133,8 +134,11 @@ class ApiClient {
     await prefs.setString(tokenKey, token);
   }
 
+  /// Token'la birlikte oturum kaydı ve telefondaki son araç listesi de silinir; oturum hangi yolla biterse bitsin
+  /// (çıkış, teyitli 401, pasife alma, gün dönümü) buradan geçer.
   static Future<void> clearToken() async {
     _token = null;
+    await SessionStore.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(tokenKey);
   }
@@ -219,8 +223,14 @@ class ApiClient {
   // --- İstekler ---
   /// [background]: kullanıcının beklemediği okuma (canlı olay sonrası tazeleme). Sunucu yoğunken (503/429)
   /// yeniden denenmez, yük katlanmaz; çağıran veriyi eskimiş işaretli tutar ve sonra dener.
-  static Future<dynamic> get(String path, {Map<String, String>? query, bool auth = true, bool background = false}) =>
-      _send('GET', path, query: query, auth: auth, busyRetryLimit: background ? 0 : maxBusyRetries);
+  /// [onHeaders]: başarılı yanıtın başlıkları (adlar küçük harf).
+  static Future<dynamic> get(String path,
+          {Map<String, String>? query,
+          bool auth = true,
+          bool background = false,
+          void Function(Map<String, String> headers)? onHeaders}) =>
+      _send('GET', path,
+          query: query, auth: auth, busyRetryLimit: background ? 0 : maxBusyRetries, onHeaders: onHeaders);
 
   static Future<dynamic> post(String path,
           {Map<String, String>? query, Object? body, bool auth = true, Duration? timeout}) =>
@@ -283,7 +293,8 @@ class ApiClient {
   ///  - 401: aşırı yükte sunucu geçerli oturuma da 401 dönebildiği için bir kez bekleyip AYNI isteği yeniden dener;
   ///    yalnızca ikinci yanıt da 401 ise oturum kapatılır. İkinci yanıt 503 ya da ağ hatasıysa oturum korunur.
   static Future<dynamic> _send(String method, String path,
-      {Map<String, String>? query, Object? body, bool auth = true, Duration? timeout, int busyRetryLimit = maxBusyRetries}) async {
+      {Map<String, String>? query, Object? body, bool auth = true, Duration? timeout, int busyRetryLimit = maxBusyRetries,
+      void Function(Map<String, String> headers)? onHeaders}) async {
     final uri = Uri.parse('${AppConstants.apiBase}$path')
         .replace(queryParameters: (query == null || query.isEmpty) ? null : query);
     final limit = timeout ?? ApiClient.timeout;
@@ -298,6 +309,7 @@ class ApiClient {
 
       if (status >= 200 && status < 300) {
         serverBusy.value = false;
+        onHeaders?.call(response.headers);
         if (text.isEmpty) return null;
         try {
           return jsonDecode(text);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart' show navigatorKey;
+import '../core/constants.dart';
 import '../core/durable_store.dart';
 import '../core/entry_queue.dart';
 import '../core/exit_journal.dart';
@@ -28,16 +29,21 @@ class Attention {
     DurableList.writeFailed,
   ]);
 
-  static List<PendingEntry> get oldEntries => entryQueue.items.value.where(entryQueue.needsDecision).toList();
+  static List<PendingEntry> get oldEntries => entryQueue.items.value
+      .where((e) => entryQueue.needsDecision(e) && AppConstants.isMine(e.username))
+      .toList();
 
   static List<ExitIntent> get exits => exitJournal.items.value
       .where((i) => i.state != ExitState.waiting && i.state != ExitState.sending)
       .toList();
 
-  /// Bant metni; gösterilecek bir şey yoksa null.
+  /// Bant metni; gösterilecek bir şey yoksa null. Yalnızca bu görevlinin kayıtları sayılır: başkasının bekleyen
+  /// kaydı için yapabileceği bir şey yoktur.
   static String? text() {
-    final checking = exits.where((i) => i.state == ExitState.unknown).length;
-    final todo = unsentEntries.items.value.length + oldEntries.length + exits.length - checking;
+    final own = exits.where((i) => AppConstants.isMine(i.username));
+    final checking = own.where((i) => i.state == ExitState.unknown).length;
+    final unsent = unsentEntries.items.value.where((u) => AppConstants.isMine(u.entry.username)).length;
+    final todo = unsent + oldEntries.length + own.length - checking;
     if (DurableList.writeFailed.value) {
       return 'Bir kayıt telefona yazılamadı. Lütfen uygulamayı açık tutun.';
     }

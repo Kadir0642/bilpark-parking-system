@@ -97,6 +97,7 @@ class UnsentEntries {
 
   /// Görevli listeden kaldırdı; izi kalır. false: iz yazılamadı, kayıt listede duruyor.
   Future<bool> dismiss(UnsentEntry u, {LocalTraceLog? trace}) async {
+    if (!AppConstants.isMine(u.entry.username)) return false;
     final t = u.entry.createdAt.toLocal();
     final traced = await (trace ?? localTrace).add(LocalTrace(
         plate: u.entry.plate,

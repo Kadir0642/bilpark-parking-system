@@ -1,272 +1,228 @@
-// Canlı olay (SSE) yağmuru altında ana kabuk: olaylar yerelde uygulanır, sunucudan okuma birleştirilir,
-// yalnızca görünen sekme için ve yalnızca uygulama öndeyken yapılır.
+// Kabuk ve canlı olaylar: hangi olay hangi isteği doğurur. Yeni sunucuda araç olayları liste istemez; eski sunucuda
+// bugünkü birleştirilmiş okuma sürer. Okumalar yalnızca görünen sekme için ve uygulama öndeyken yapılır.
 import 'dart:async';
-import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:bilpark/core/api_client.dart';
-import 'package:bilpark/core/constants.dart';
-import 'package:bilpark/core/entry_queue.dart';
+import 'package:bilpark/core/exit_journal.dart';
 import 'package:bilpark/core/live_sync.dart';
-import 'package:bilpark/core/theme.dart';
-import 'package:bilpark/main.dart';
-import 'package:bilpark/screens/parking_map_screen.dart';
+import 'package:bilpark/widgets/vehicle_card.dart';
+import 'fake_backend.dart';
+import 'shell.dart';
 
-SyncEvent _entered(int v) => SyncEvent(
-      version: v,
-      type: 'VEHICLE_ENTERED',
-      scope: 'ZONE',
-      street: 'TEVFIK_BEY',
-      payload: {
-        'plate': '34AAA${100 + v}',
-        'vehicleType': 'SMALL',
-        'street': 'TEVFIK_BEY',
-        'side': 'LEFT',
-        'entryTime': '2026-11-26T10:05:00',
-        'hasSubscription': false,
-      },
-    );
+const _filter = 'GET /parking/filter';
+const _history = 'GET /parking/history';
+const _summary = 'GET /me/summary';
 
-SyncEvent _exited(int v, int plateNo) => SyncEvent(
-      version: v,
-      type: 'VEHICLE_EXITED',
-      scope: 'ZONE',
-      street: 'TEVFIK_BEY',
-      payload: {'plate': '34AAA$plateNo'},
-    );
-
-Map<String, dynamic> _spot(int n) => {
-      'id': n,
-      'currentPlate': '34AAA$n',
-      'currentType': 'SMALL',
-      'entryTime': '2026-11-26T10:05:00',
-      'side': 'LEFT',
-      'hasSubscription': false,
-    };
+void _lifecycle(WidgetTester t, List<AppLifecycleState> states) => states.forEach(t.binding.handleAppLifecycleStateChanged);
+void _toBackground(WidgetTester t) =>
+    _lifecycle(t, [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+void _toFront(WidgetTester t) =>
+    _lifecycle(t, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
 
 void main() {
-  late List<String> paths;
-  late List<String> startup; // yalnızca açılışta gidenler
-  List<Map<String, dynamic>> serverSpots = [];
-  bool busy = false; // sunucu her isteğe 503 verir
-  Completer<http.Response>? hold; // bir sonraki /parking/filter yanıtını bekletir
+  for (final modern in [true, false]) {
+    final kind = modern ? 'yeni sunucu' : 'eski sunucu';
 
-  int count(String p) => paths.where((x) => x == p).length;
+    testWidgets('$kind: açılışta liste, araç tipi ve özet birer kez; liste /sync\'ten SONRA istenir', (t) async {
+      final s = FakeBackend(modern: modern);
+      await withOfficer(t, s, () async {
+        expect(s.count(_filter), 1);
+        expect(s.count('GET /vehicle-types'), 1);
+        expect(s.count('GET /tariff/current'), 1);
+        expect(s.count(modern ? _summary : _history), 1);
+        expect(s.requests.indexOf(_filter), greaterThan(s.requests.indexOf('GET /sync')));
+      });
+    });
 
-  Future<void> boot(WidgetTester tester, Future<void> Function() body) async {
-    tester.view.physicalSize = const Size(720, 1600);
-    tester.view.devicePixelRatio = 2;
-    addTearDown(tester.view.reset);
-    SharedPreferences.setMockInitialValues({});
-    ApiClient.resetCache();
-    AppConstants.clearAuth();
-    entryQueue.items.value = [];
-    paths = [];
-    serverSpots = [];
-    hold = null;
-    busy = false;
-    final prev = FlutterError.onError;
-    FlutterError.onError = (d) {
-      if (!d.exceptionAsString().contains('overflowed')) prev?.call(d);
-    };
-    addTearDown(() => FlutterError.onError = prev);
-
-    await http.runWithClient(() async {
-      await tester.pumpWidget(MaterialApp(
-        theme: BilParkTheme.light(),
-        home: const MainContainer(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi'),
-      ));
-      await tester.pump(const Duration(seconds: 7)); // açılış istekleri ve "yeni açıldı" penceresi geçsin
-      startup = List.of(paths);
-      paths.clear();
-      await body();
-      // sahneyi sökmeden önce zamanlayıcılar durdurulur
-      await tester.pumpWidget(const SizedBox.shrink());
-      await liveSync.stop();
-      entryQueue.cancelScheduled();
-      await tester.pump(const Duration(seconds: 3));
-    }, () => MockClient((req) async {
-          paths.add(req.url.path.replaceFirst('/api', '')); // sahte sunucu: yalnızca yol sayılır
-          if (busy) return http.Response('{}', 503, headers: {'retry-after': '1'});
-          if (req.url.path.endsWith('/parking/filter') && hold != null) {
-            final h = hold!;
-            hold = null;
-            return h.future;
-          }
-          final list = req.url.path.endsWith('/parking/filter') || req.url.path.endsWith('/parking/history');
-          final body = req.url.path.endsWith('/parking/filter') ? jsonEncode(serverSpots) : (list ? '[]' : '{}');
-          return http.Response(body, 200, headers: {'content-type': 'application/json; charset=utf-8'});
-        }));
+    testWidgets('$kind: başkalarının çıkışı aracı düşürür; liste de özet de istenmez', (t) async {
+      final s = FakeBackend(modern: modern);
+      for (var i = 0; i < 5; i++) {
+        s.enter('34AAA10$i');
+      }
+      await withOfficer(t, s, () async {
+        s.requests.clear();
+        s.leave('34AAA100');
+        s.leave('34AAA101', type: 'RUNAWAY');
+        s.leave('34AAA102', type: 'CANCELLED');
+        await t.pump(const Duration(milliseconds: 50));
+        expect(platesOf(t), ['34AAA103', '34AAA104']);
+        await elapse(t, s, const Duration(seconds: 10));
+        expect(s.requests, isEmpty);
+      });
+    });
   }
 
-  testWidgets('açılışta araç listesi ve araç tipleri birer kez istenir (iki ekran aynı listeyi paylaşır)', (tester) async {
-    await boot(tester, () async {
-      expect(startup.where((p) => p == '/parking/filter'), hasLength(1));
-      expect(startup.where((p) => p == '/vehicle-types'), hasLength(1));
-      final map = tester.state<ParkingMapScreenState>(find.byType(ParkingMapScreen, skipOffstage: false));
-      expect(map.lastFetchError, isNull);
+  testWidgets('yeni sunucu: 30 giriş, kendi giriş, çıkış ve kaçağımız liste istemez', (t) async {
+    final s = FakeBackend();
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      for (var i = 0; i < 30; i++) {
+        s.enter('34AAA${100 + i}');
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(platesOf(t), hasLength(30));
+      unawaited(mapOf(t).checkInVehicle('34BBB200', 'SMALL', 'RIGHT'));
+      await pumpFor(t, 500);
+      expect(platesOf(t).where((p) => p == '34BBB200'), hasLength(1));
+
+      for (final (plate, kind) in [('34AAA100', ExitKind.checkOut), ('34AAA101', ExitKind.runaway)]) {
+        final row = mapOf(t).activeVehicles.firstWhere((r) => r['currentPlate'] == plate);
+        await exitJournal.begin(ExitIntent(
+            kind: kind, plate: plate, method: 'CASH', amount: 50, spotId: row['id'] as int, entryTime: '${row['entryTime']}', username: 'ayse.k'));
+        await elapse(t, s, const Duration(seconds: 8));
+      }
+      expect(platesOf(t), hasLength(29));
+      expect(s.count(_filter), 0);
+      expect(s.count(_summary), 2); // yalnızca kendi iki çıkışımızdan sonra
     });
   });
 
-  testWidgets('olay tazelemesi 503 alınca hemen yinelenmez; unutulmaz, 8-16 sn sonra bir kez daha denenir', (tester) async {
-    await boot(tester, () async {
-      busy = true;
-      liveSync.debugDeliver(_entered(1));
-      await tester.pump(const Duration(seconds: 1));
-      expect(count('/parking/filter'), 1);
-      await tester.pump(const Duration(seconds: 6));
-      expect(count('/parking/filter'), 1); // eski davranış: 3 yineleme
-      busy = false;
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(seconds: 1));
-      }
-      expect(count('/parking/filter'), 2);
-    });
-  });
-
-  testWidgets('30 giriş olayı: liste yerelde güncellenir (ağ yok), sunucu okuması birleşir, geçmiş/araç tipi çekilmez', (tester) async {
-    await boot(tester, () async {
-      final map = tester.state<ParkingMapScreenState>(find.byType(ParkingMapScreen, skipOffstage: false));
-      var v = 1;
-      for (var i = 0; i < 3; i++) {
-        liveSync.debugDeliver(_entered(v++));
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      // 0,3 sn: birleştirme gecikmesi dolmadı, ama liste olay yükünden zaten güncel
-      expect(map.activeVehicles, hasLength(3));
-      expect(count('/parking/filter'), 0);
-
-      for (var i = 0; i < 27; i++) {
-        liveSync.debugDeliver(_entered(v++));
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      await tester.pump(const Duration(seconds: 6));
-
-      // Eski davranış: 30 olay x (filtre x2 + geçmiş + araç tipi) = 120+ istek. Şimdi: ~3 sn'de en çok 2 pencere.
-      expect(count('/parking/filter'), inInclusiveRange(1, 3));
-      expect(count('/parking/history'), 0); // giriş olayı vardiya özetini değiştirmez
-      expect(count('/vehicle-types'), 0); // araç tipleri olayla yenilenmez
-    });
-  });
-
-  testWidgets('çıkış olayları: araç yerelde silinir; yalnızca özet bir kez çekilir, araç listesi çekilmez', (tester) async {
-    await boot(tester, () async {
-      final map = tester.state<ParkingMapScreenState>(find.byType(ParkingMapScreen, skipOffstage: false));
-      serverSpots = [for (var i = 1; i <= 5; i++) _spot(100 + i)];
-      await map.fetchActiveVehicles();
-      await tester.pump(const Duration(seconds: 1));
-      expect(map.activeVehicles, hasLength(5));
-      paths.clear();
-
-      var v = 1;
-      for (var i = 1; i <= 3; i++) {
-        liveSync.debugDeliver(_exited(v++, 100 + i));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      // sunucuya sormadan araçlar listeden düştü
-      expect(map.activeVehicles.map((s) => s['currentPlate']), ['34AAA104', '34AAA105']);
-      await tester.pump(const Duration(seconds: 6));
-      expect(count('/parking/filter'), 0);
-      expect(count('/parking/history'), 1); // vardiya özeti tek istek
-    });
-  });
-
-  testWidgets('arka planda hiç istek yok; öne gelince birikenler tek yenilemeyle yetişir', (tester) async {
-    await boot(tester, () async {
-      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
-        tester.binding.handleAppLifecycleStateChanged(s);
-      }
-      var v = 1;
-      for (var i = 0; i < 40; i++) {
-        liveSync.debugDeliver(_entered(v++));
-        liveSync.debugDeliver(_exited(v++, 100 + i));
-        await tester.pump(const Duration(milliseconds: 250));
-      }
-      await tester.pump(const Duration(seconds: 10));
-      expect(count('/parking/filter'), 0);
-      expect(count('/parking/history'), 0);
-
-      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
-        tester.binding.handleAppLifecycleStateChanged(s);
-      }
-      await tester.pump(const Duration(seconds: 6));
-      expect(count('/parking/filter'), inInclusiveRange(1, 2));
-      expect(count('/parking/history'), inInclusiveRange(1, 2));
-    });
-  });
-
-  testWidgets('görünmeyen sekme için istek yok: Geçmiş sekmesindeyken giriş olayları liste çekmez; ana sayfaya dönünce bir kez çeker', (tester) async {
-    await boot(tester, () async {
-      await tester.tap(find.text('Geçmiş'));
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pump(const Duration(seconds: 1)); // sekmenin ilk açılış isteği de tamamlansın
-      paths.clear();
-
-      var v = 1;
-      for (var i = 0; i < 20; i++) {
-        liveSync.debugDeliver(_entered(v++));
-        await tester.pump(const Duration(milliseconds: 200));
-      }
-      await tester.pump(const Duration(seconds: 6));
-      expect(count('/parking/filter'), 0);
-      expect(count('/parking/history'), 0);
-
-      await tester.tap(find.text('Ana sayfa'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(count('/parking/filter'), 1);
-    });
-  });
-
-  testWidgets('atlanan yenileme kaybolmaz: uçuştaki çekme varken gelen giriş olayı için bir kez daha zamanlanır', (tester) async {
-    // Sahte saat: pump ile birlikte ilerler, gerçek bekleme yok (CI'da kararlı)
-    var fakeNow = DateTime(2026, 11, 26, 12);
-    ParkingMapScreenState.clockNow = () => fakeNow;
-    addTearDown(() => ParkingMapScreenState.clockNow = DateTime.now);
-    Future<void> pumpFake(Duration d) async {
-      fakeNow = fakeNow.add(d);
-      await tester.pump(d);
+  testWidgets('yeni sunucu: bir araç girince yalnızca onun kartı çizilir', (t) async {
+    final s = FakeBackend();
+    for (var i = 0; i < 6; i++) {
+      s.enter('34AAA10$i');
     }
-
-    await boot(tester, () async {
-      await tester.tap(find.text('Cadde'));
-      await pumpFake(const Duration(seconds: 1));
-      await pumpFake(const Duration(seconds: 3));
-      final map = tester.state<ParkingMapScreenState>(find.byType(ParkingMapScreen, skipOffstage: false));
-      paths.clear();
-
-      // Kendi işlemimizin çekmesi uçuşta (yanıt bekliyor)
-      final gate = Completer<http.Response>();
-      hold = gate;
-      final inflight = map.fetchActiveVehicles();
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(count('/parking/filter'), 1);
-
-      // Olay geldi: birleştirici ~0,4 sn sonra çalışır ama minAge (2 sn) yüzünden istek atlanır
-      liveSync.debugDeliver(_entered(1));
-      await tester.pump(const Duration(milliseconds: 700));
-      expect(count('/parking/filter'), 1);
-
-      // Uçuştaki çekme (olaydan ÖNCEki görüntü) döner; olayın yenilemesi kaybolmamış olmalı
-      gate.complete(http.Response('[]', 200, headers: {'content-type': 'application/json; charset=utf-8'}));
-      await inflight;
-      await pumpFake(const Duration(seconds: 6)); // sahte saat de ilerler: minAge (2 sn) dolar
-      expect(count('/parking/filter'), 2);
+    await withOfficer(t, s, () async {
+      await t.tap(find.text('Cadde'));
+      await pumpFor(t, 600);
+      VehicleCard.builds = 0;
+      s.enter('34NEW999');
+      await pumpFor(t, 300);
+      expect(find.text('34 NEW 999'), findsOneWidget);
+      expect(VehicleCard.builds, 1);
     });
   });
 
-  testWidgets('60 sn boyunca saniyede 2 olay (120 olay): sunucu okuması pencere başına bir', (tester) async {
-    await boot(tester, () async {
-      var v = 1;
-      for (var i = 0; i < 120; i++) {
-        liveSync.debugDeliver(_entered(v++));
-        await tester.pump(const Duration(milliseconds: 500));
+  testWidgets('eski sunucu: 30 giriş birleştirilmiş 1-3 okumayla ekrana gelir; özet ve araç tipi istenmez', (t) async {
+    final s = FakeBackend(modern: false);
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      for (var i = 0; i < 30; i++) {
+        s.enter('34AAA${100 + i}');
+        await t.pump(const Duration(milliseconds: 100));
       }
-      await tester.pump(const Duration(seconds: 4));
-      expect(count('/parking/filter'), lessThanOrEqualTo(26)); // 60 sn / 2,5 sn
-      expect(count('/parking/filter'), greaterThan(10));
+      await elapse(t, s, const Duration(seconds: 6));
+      expect(platesOf(t), hasLength(30));
+      expect(s.count(_filter), inInclusiveRange(1, 3));
+      expect(s.requests.toSet(), {_filter});
+    });
+  });
+
+  testWidgets('eski sunucu: 60 sn boyunca saniyede 2 giriş, okuma pencere başına bir', (t) async {
+    final s = FakeBackend(modern: false);
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      for (var i = 0; i < 120; i++) {
+        s.enter('34AAA${100 + i}');
+        await t.pump(const Duration(milliseconds: 500));
+        if (i % 50 == 49) s.heartbeat();
+      }
+      await t.pump(const Duration(seconds: 4));
+      expect(s.count(_filter), inInclusiveRange(11, 26)); // 60 sn / 2,5 sn
+    });
+  });
+
+  testWidgets('eski sunucu: okuma uçuştayken gelen giriş kaybolmaz, bir kez daha okunur', (t) async {
+    final s = FakeBackend(modern: false);
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      s.filterHold = Completer();
+      s.enter('34AAA100');
+      await elapse(t, s, const Duration(seconds: 1));
+      expect(s.count(_filter), 1);
+      s.enter('34AAA101'); // bu giriş uçuştaki yanıtta yok
+      await elapse(t, s, const Duration(seconds: 5));
+      expect(s.count(_filter), 1); // üst üste binmez
+      s.filterHold!.complete();
+      s.filterHold = null;
+      await elapse(t, s, const Duration(seconds: 5));
+      expect(s.count(_filter), 2);
+      expect(platesOf(t), ['34AAA100', '34AAA101']);
+    });
+  });
+
+  testWidgets('eski sunucu: tazeleme 503 alınca hemen yinelenmez; unutulmaz, 8-16 sn sonra bir kez daha denenir', (t) async {
+    final s = FakeBackend(modern: false);
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      s.filterStatus = 503;
+      s.enter('34AAA100');
+      await elapse(t, s, const Duration(seconds: 7));
+      expect(s.count(_filter), 1);
+      s.filterStatus = null;
+      await elapse(t, s, const Duration(seconds: 11));
+      expect(s.count(_filter), 2);
+      expect(platesOf(t), ['34AAA100']);
+    });
+  });
+
+  testWidgets('eski sunucu: görünmeyen sekme için istek yok; ana sayfaya dönünce bir kez', (t) async {
+    final s = FakeBackend(modern: false);
+    await withOfficer(t, s, () async {
+      await t.tap(find.text('Geçmiş'));
+      await elapse(t, s, const Duration(seconds: 2));
+      s.requests.clear();
+      for (var i = 0; i < 20; i++) {
+        s.enter('34AAA${100 + i}');
+        await t.pump(const Duration(milliseconds: 200));
+      }
+      await elapse(t, s, const Duration(seconds: 6));
+      expect(s.requests, isEmpty);
+      await t.tap(find.text('Ana sayfa'));
+      await elapse(t, s, const Duration(seconds: 1));
+      expect(s.count(_filter), 1);
+    });
+  });
+
+  testWidgets('sekme değiştirmek liste istemez', (t) async {
+    final s = FakeBackend();
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      for (final tab in ['Cadde', 'Ana sayfa', 'Cadde', 'Ana sayfa']) {
+        await t.tap(find.text(tab));
+        await elapse(t, s, const Duration(seconds: 90));
+      }
+      expect(s.requests, isEmpty);
+    });
+  });
+
+  testWidgets('RESET: araçlar, tarife ve özet baştan alınır; ekran arada boşalmaz', (t) async {
+    final s = FakeBackend()..enter('34AAA100');
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      s.filterHold = Completer();
+      s.reset();
+      await pumpFor(t, 300);
+      expect(platesOf(t), ['34AAA100']);
+      s.filterHold!.complete();
+      await elapse(t, s, const Duration(seconds: 3));
+      expect(s.count(_filter), 1);
+      expect(s.count('GET /tariff/current'), 1);
+      expect(s.count(_summary), 1);
+    });
+  });
+
+  testWidgets('arka plan: 60 sn sonra akış kapanır ve hiç istek yapılmaz; öne gelince son sürümden sürer, liste istenmez', (t) async {
+    final s = FakeBackend()..enter('34AAA100');
+    await withOfficer(t, s, () async {
+      s.requests.clear();
+      _toBackground(t);
+      await elapse(t, s, const Duration(seconds: 50));
+      expect(s.streaming, isTrue); // kısa çıkış bağlantıyı koparmaz
+      await elapse(t, s, const Duration(seconds: 15));
+      expect(s.streaming, isFalse);
+      final seen = liveSync.version;
+      s.enter('34AAA101');
+      s.leave('34AAA100');
+      await elapse(t, s, const Duration(minutes: 30));
+      expect(s.requests, isEmpty);
+
+      _toFront(t);
+      await elapse(t, s, const Duration(seconds: 3));
+      expect(platesOf(t), ['34AAA101']);
+      expect(s.requests.where((r) => r != 'GET /events'), isEmpty);
+      expect(s.raw.last.url.queryParameters['since'], '$seen');
+      expect(liveSync.status.value, LiveStatus.online);
     });
   });
 }
