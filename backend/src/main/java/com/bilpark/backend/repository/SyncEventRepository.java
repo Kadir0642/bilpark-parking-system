@@ -25,7 +25,9 @@ public interface SyncEventRepository extends JpaRepository<SyncEvent, Long> {
     // No MIN(): a derived query renders the same SQL whatever the JVM locale
     Optional<SyncEvent> findFirstByOrderByIdAsc();
 
+    Optional<SyncEvent> findFirstByCreatedAtGreaterThanEqualOrderByIdAsc(LocalDateTime from);
+
     @Modifying
-    @Query("DELETE FROM SyncEvent e WHERE e.createdAt < :before")
-    int deleteOlderThan(@Param("before") LocalDateTime before);
+    @Query("DELETE FROM SyncEvent e WHERE e.id < :id")
+    int deleteBefore(@Param("id") long id);
 }

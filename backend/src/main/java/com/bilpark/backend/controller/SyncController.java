@@ -70,18 +70,18 @@ public class SyncController {
     public Map<String, Object> sync(@RequestParam(required = false) Long since, Principal principal) {
         User user = currentUser(principal);
         Map<String, Object> body = new LinkedHashMap<>();
-        long latest = syncService.latestVersionFromDb();
-        body.put("version", latest);
-        if (since == null || syncService.resetRequired(since, latest)) {
+        if (since == null) {
+            body.put("version", syncService.latestVersionFromDb());
             body.put("events", List.of());
             body.put("hasMore", false);
-            body.put("resetRequired", since != null);
+            body.put("resetRequired", false);
             return body;
         }
-        SyncService.Page page = syncService.visibleAfter(since, SyncViewer.of(user));
-        body.put("events", page.events().stream().map(syncService::toMap).toList());
-        body.put("hasMore", page.hasMore());
-        body.put("resetRequired", false);
+        SyncService.CatchUp missed = syncService.catchUp(since, SyncViewer.of(user));
+        body.put("version", missed.version());
+        body.put("events", missed.page().events().stream().map(syncService::toMap).toList());
+        body.put("hasMore", missed.page().hasMore());
+        body.put("resetRequired", missed.resetRequired());
         return body;
     }
 }

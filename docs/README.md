@@ -13,6 +13,7 @@ Most documents are in Turkish. The project overview is in the [main README](../R
 | Document | What it covers |
 |---|---|
 | [api-asama3.md](api-asama3.md) | Health, streets and zones, tariff engine and day-by-day breakdown, fee and debt endpoints, live sync (SSE and `/api/sync`), user deactivation |
+| [api-canli-senkron.md](api-canli-senkron.md) | Live sync contract: event types and payloads, ordering guarantee, `X-Sync-Version` list header, catch-up, and the exact algorithm a client follows |
 | [api-asama5.md](api-asama5.md) | Role table, license and read-only mode, own account, user admin, shifts, record cancellation, audit log, settings, Excel/CSV reports, developer endpoints, retention job |
 | [api-arac-tipleri.md](api-arac-tipleri.md) | Vehicle types as data (Flyway V5), tariff map per type, idempotent check-in (`checkInRequestId`), offline entry time (`clientEntryTime`) |
 

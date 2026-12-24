@@ -87,8 +87,13 @@ public class ParkingController {
 
     // GET /api/parking/spots — List all currently active vehicles
     @GetMapping("/spots")
-    public List<ParkSpot> getAllSpots() {
-        return parkingService.getAllSpots();
+    public ResponseEntity<List<ParkSpot>> getAllSpots() {
+        return versioned(parkingService.snapshotOfAll());
+    }
+
+    /** X-Sync-Version: the list reflects every live event up to this version (docs/api-canli-senkron.md). */
+    private static ResponseEntity<List<ParkSpot>> versioned(ParkingService.SpotSnapshot s) {
+        return ResponseEntity.ok().header("X-Sync-Version", String.valueOf(s.version())).body(s.spots());
     }
 
     // POST /api/parking/check-in?plate=34ABC123&street=TEVFIK_BEY&type=SMALL&side=LEFT&zoneId=1
@@ -185,8 +190,8 @@ public class ParkingController {
 
     // GET /api/parking/filter?street=TEVFIK_BEY — Active vehicles by street
     @GetMapping("/filter")
-    public List<ParkSpot> filterSpots(@RequestParam StreetLocation street) {
-        return parkingService.getSpotsByStreet(street);
+    public ResponseEntity<List<ParkSpot>> filterSpots(@RequestParam StreetLocation street) {
+        return versioned(parkingService.snapshotByStreet(street));
     }
 
     // GET /api/parking/history?street=TEVFIK_BEY — Last 50 records for a street
