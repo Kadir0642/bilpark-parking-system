@@ -79,8 +79,11 @@ void main() {
         theme: BilParkTheme.light(),
         home: const MainContainer(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi'),
       ));
-      await tester.pump(const Duration(seconds: 7)); // açılış istekleri ve "yeni açıldı" penceresi geçsin
+      // İlk 200 ms: yalnızca ekranların kendi açılış istekleri. /sync yanıtından sonraki tazeleme gerçek saate baktığı
+      // için yavaş makinede araya girebilir; sahte sunucu o yanıtı 300 ms geciktirir.
+      await tester.pump(const Duration(milliseconds: 200));
       startup = List.of(paths);
+      await tester.pump(const Duration(seconds: 7)); // açılış istekleri ve "yeni açıldı" penceresi geçsin
       paths.clear();
       await body();
       // sahneyi sökmeden önce zamanlayıcılar durdurulur
@@ -90,6 +93,7 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     }, () => MockClient((req) async {
           paths.add(req.url.path.replaceFirst('/api', '')); // sahte sunucu: yalnızca yol sayılır
+          if (req.url.path.endsWith('/sync')) await Future<void>.delayed(const Duration(milliseconds: 300));
           if (busy) return http.Response('{}', 503, headers: {'retry-after': '1'});
           if (req.url.path.endsWith('/parking/filter') && hold != null) {
             final h = hold!;
