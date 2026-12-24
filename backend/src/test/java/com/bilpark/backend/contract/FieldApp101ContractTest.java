@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -71,9 +72,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.url=jdbc:h2:mem:bilpark_contract;DB_CLOSE_DELAY=-1;INIT=SET TIME ZONE 'Europe/Istanbul'",
         "bilpark.rate-limit.login.max-failures=3",
         "bilpark.rate-limit.login.per-ip=15"})
-@AutoConfigureMockMvc
+// yanıt dökümü kapalı: başlıkları, akışa yazan parçacıkla aynı anda gezerdi (bkz. SynchronizedResponses)
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("test")
-@Import(FaultyDataSource.class)
+@Import({FaultyDataSource.class, SynchronizedResponses.class})
 class FieldApp101ContractTest {
 
     @Autowired MockMvc mvc;
