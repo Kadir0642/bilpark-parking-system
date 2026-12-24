@@ -108,7 +108,7 @@ DEVELOPER_PASSWORD=<en az 8 karakter, harf ve rakam>
 
 Kaçak kaydı (`11KCK47`) panelde "Açık kaçak borcu" kartında ve Kaçaklar sekmesinde görünür; telefonda bu plakayla yeni giriş yapınca birikmiş borç uyarısı çıkar.
 
-`web/config.js` adresi kendisi seçer: sayfa `localhost`'tan açılınca `http://localhost:8081`'e, yerel ağ IP'sinden açılınca `http://<o IP>:8081`'e bağlanır. Başka bir backend denemek için adrese `?api=` ekle, ör. IDE'den 8080'de çalışan backend için `admin-panel.html?api=http://localhost:8080`.
+`web/config.js` adresi kendisi seçer: sayfa `localhost`'tan açılınca `http://localhost:8081`'e, yerel ağ IP'sinden açılınca `http://<o IP>:8081`'e bağlanır. Başka bir backend denemek için adrese `?api=` ekle, ör. IDE'den 8080'de çalışan backend için `admin-panel.html?api=http://localhost:8080`. `?api=` yalnızca yerelden açılan sayfada (localhost, yerel ağ IP'si, `file://`) ve yerel adreslerle geçerlidir.
 
 Docker kullanmadan statik sunucu istersen (Python yüklüyse):
 
