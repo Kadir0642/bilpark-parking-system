@@ -47,7 +47,7 @@ Future<void> clearSearch(WidgetTester t) async {
 Future<void> refreshStreet(WidgetTester t) async {
   await goTab(t, 'Cadde');
   final st = t.state<ParkingMapScreenState>(find.byType(ParkingMapScreen, skipOffstage: false));
-  await st.fetchActiveVehicles(userTriggered: true);
+  await st.widget.feed.refresh();
   await settle(t);
 }
 

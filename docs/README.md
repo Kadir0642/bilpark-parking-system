@@ -23,6 +23,7 @@ Interactive API docs are served by the backend at `/swagger-ui.html`.
 | Document | What it covers |
 |---|---|
 | [mobil-dayaniklilik.md](mobil-dayaniklilik.md) | How confirmed entries, payments and runaways survive rejection, timeouts and process death; sign-out order; HTTP client rules |
+| [mobil-saha-deposu.md](mobil-saha-deposu.md) | The single vehicle-list store fed by live events, when the app requests data, session restore after restart, shared phones, what is kept on the phone |
 
 ## Operations and deploy
 

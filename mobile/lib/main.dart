@@ -118,7 +118,7 @@ class BilParkApp extends StatelessWidget {
               child: AttentionHost(child: child ?? const SizedBox.shrink()),
             );
           },
-          home: const AuthScreen(), // '/' her zaman giriş ekranıdır (çıkışta buraya dönülür)
+          routes: {'/': (_) => const AuthScreen()}, // çıkışta her zaman buraya dönülür
           onGenerateInitialRoutes: (_) => [
             MaterialPageRoute<void>(
                 builder: (_) => session == null ? const AuthScreen() : MainContainer.restored(session!)),
@@ -210,6 +210,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     unawaited(exitJournal.checkOpen()); // sonucu belirsiz ödeme/kaçak sunucudan sorulur (yalnızca okuma)
     unawaited(_confirmSession());
     _feed.onOnline();
+    if (TariffStore.current.value == null) TariffStore.load(); // açılışta alınamamış olabilir
     // Bağlantı yokken çekilemeyen veriler
     if (_dirty.intersection(_dataOf(_index)).isNotEmpty) _gate.request();
   }
@@ -475,6 +476,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
       final me = await ApiClient.get('/me', background: true);
       if (!mounted || me is! Map) return;
       _unconfirmed = false;
+      if (_handlingUserUpdate) return; // aynı değişikliğin olayı da geldi, o ele alıyor
       final role = me['role'] as String?;
       final zoneId = (me['zoneId'] as num?)?.toInt();
       if (role != AppConstants.currentRole || zoneId != (AppConstants.assignedZone?['id'] as num?)?.toInt()) {

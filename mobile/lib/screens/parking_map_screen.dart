@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:material_ui/material_ui.dart';
-import '../core/api_client.dart';
 import '../core/constants.dart';
 import '../core/entry_queue.dart';
 import '../core/exit_journal.dart';
@@ -618,6 +617,7 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
                           );
                         },
                       ),
+                ),
               ),
             ],
           ),
