@@ -55,8 +55,13 @@ class HistoryScreenState extends State<HistoryScreen> {
   }
 
   // --- 1. GEÇMİŞİ GETİR ---
-  Future<ApiException?> fetchHistory({bool background = false}) =>
-      _load('/parking/history', {'street': widget.streetCode}, background);
+  // Kaçaklar durum süzgeciyle istenir (yeni sunucu en yeni 200 kaçağı verir). Eski sunucu süzgeci tanımaz, karışık son
+  // 50 kaydı döndürür; bu yüzden gelen liste yine de duruma göre süzülür.
+  Future<ApiException?> fetchHistory({bool background = false}) => _load(
+      '/parking/history', {'street': widget.streetCode, if (widget.showOnlyRunaways) 'status': 'RUNAWAY'}, background);
+
+  /// Kaçaklar: sunucu listeyi kesmiş olabilir (eski sunucuda 50, yenide 200 kayıt).
+  bool _maybeIncomplete = false;
 
   int _loadSeq = 0; // geç gelen eski yanıt yeni aramanın sonucunu ezmesin
 
@@ -66,8 +71,10 @@ class HistoryScreenState extends State<HistoryScreen> {
     try {
       final data = await ApiClient.get(path, query: query, background: background);
       if (!mounted || seq != _loadSeq) return null;
+      final list = data is List ? data : const [];
       setState(() {
-        historyRecords = _filterByMode(data is List ? data : []);
+        _maybeIncomplete = widget.showOnlyRunaways && path == '/parking/history' && (list.length == 50 || list.length >= 200);
+        historyRecords = _filterByMode(list);
         isLoading = false;
       });
       return null;
@@ -81,6 +88,7 @@ class HistoryScreenState extends State<HistoryScreen> {
       if (!none) _showError(e.message);
       setState(() {
         historyRecords = [];
+        _maybeIncomplete = false;
         isLoading = false;
       });
       return none ? null : e;
@@ -179,6 +187,12 @@ class HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
+  Widget _incompleteNote(BilParkColors c) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Text('Liste eksik olabilir: yalnızca son kayıtlara bakıldı. Aradığınız araç yoksa plakasını yazın.',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
+      );
+
   Widget _body(BilParkColors c, bool runaways) {
     if (historyRecords.isEmpty) {
       return ListView(
@@ -189,21 +203,29 @@ class HistoryScreenState extends State<HistoryScreen> {
           Icon(runaways ? Icons.verified_user_outlined : Icons.history, size: 56, color: c.borderStrong),
           const SizedBox(height: 12),
           Text(
-            runaways ? 'Bu caddede kaçak araç kaydı yok.' : 'Kayıt bulunamadı.',
+            _maybeIncomplete
+                ? 'Son kayıtlarda kaçak araç yok.'
+                : runaways
+                    ? 'Bu caddede kaçak araç kaydı yok.'
+                    : 'Kayıt bulunamadı.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16, color: c.text2),
           ),
+          if (_maybeIncomplete) _incompleteNote(c),
         ],
       );
     }
     final days = _group();
-    final totalDebt = historyRecords.whereType<Map>().fold<double>(0, (a, r) => a + _fee(r));
+    // Borcu sonradan ödenmiş kaçak listede durur ama açık borca girmez
+    final open = historyRecords.whereType<Map>().where((r) => r['debtPaid'] != true);
+    final totalDebt = open.fold<double>(0, (a, r) => a + _fee(r));
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
         if (runaways) ...[
-          _debtSummary(c, totalDebt, historyRecords.length),
+          _debtSummary(c, totalDebt, open.length),
+          if (_maybeIncomplete) _incompleteNote(c),
           const SizedBox(height: 4),
         ],
         for (final d in days) ...[

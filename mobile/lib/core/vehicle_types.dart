@@ -18,6 +18,9 @@ class VehicleTypeInfo {
     this.sortOrder = 0,
   });
 
+  Map<String, dynamic> toJson() =>
+      {'code': code, 'displayName': displayName, 'iconKey': iconKey, 'sortOrder': sortOrder};
+
   /// Kodu olmayan öğe null döner.
   static VehicleTypeInfo? tryParse(dynamic j) {
     if (j is! Map) return null;

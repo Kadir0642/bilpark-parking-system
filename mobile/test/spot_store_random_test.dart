@@ -119,6 +119,7 @@ class _World {
   final List<int> exits = [];
   int epoch = 0;
   bool loaded = false; // son RESET'ten beri en az bir liste geldi mi
+  final Set<int> gone = {}; // çıkış yanıtını aldığımız araçlar (olayı henüz gelmemiş olabilir)
   final List<String> trace = [];
 
   _World(this.seed, this.kind) : rng = Random(seed);
@@ -187,6 +188,7 @@ class _World {
         if (exits.isNotEmpty) {
           final id = exits.removeAt(0);
           store.remove(id);
+          gone.add(id);
           _say('çıkış yanıtı geldi #$id');
         }
       case < 74:
@@ -248,6 +250,7 @@ class _World {
     epoch++;
     loaded = false;
     wire.clear();
+    gone.clear(); // veritabanı geri alındıysa çıkış hiç olmamış olabilir
     exits.clear(); // yanıtı RESET'i aşan çıkış: liste zaten sonrasını okur
     store.reset(server.version);
     sent = server.version;
@@ -301,6 +304,8 @@ class _World {
         _bad('içerideki araç listede yok: ${car.plate}#${car.id} (giriş v${car.enteredAt})');
       }
     }
+    final back = shown.intersection(gone);
+    if (back.isNotEmpty) _bad('kendi çıkardığımız araç geri geldi: $back');
     final plates = store.rows.map((r) => r['currentPlate']).toList();
     if (plates.toSet().length != plates.length) _bad('aynı plaka iki kez listede');
   }

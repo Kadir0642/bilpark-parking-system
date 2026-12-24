@@ -286,6 +286,9 @@ class TariffStore {
 
   static final ValueNotifier<Tariff?> current = ValueNotifier<Tariff?>(null);
 
+  /// [current]'ın sunucudan geldiği ham hâli (telefonda saklamak için).
+  static Map<String, dynamic>? lastPayload;
+
   /// GET /tariff/current. Hata olursa eski değer korunur.
   static Future<Tariff?> load() async {
     try {
@@ -301,12 +304,16 @@ class TariffStore {
       final t = Tariff.fromJson(payload);
       // Pasif tiplerin adı/ikonu da öğrenilir (park hâlindeki araç kartı için)
       VehicleTypeStore.learn(t.vehicleTypes?.map((e) => e.info) ?? const []);
+      lastPayload = payload;
       current.value = t;
     } catch (_) {}
   }
 
   @visibleForTesting
-  static void reset() => current.value = null;
+  static void reset() {
+    lastPayload = null;
+    current.value = null;
+  }
 }
 
 /// "İlk saat ₺25, sonraki her saat ₺15 · ilk 5 dk ücretsiz · ücretli 08:00–22:00"

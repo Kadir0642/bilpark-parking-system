@@ -6,6 +6,7 @@ import '../core/api_client.dart';
 import '../core/app_info.dart';
 import '../core/constants.dart';
 import '../core/login_feedback.dart';
+import '../core/session_store.dart';
 import '../core/streets.dart';
 import '../core/theme.dart';
 import '../main.dart'; // MainContainer
@@ -83,7 +84,8 @@ class _AuthScreenState extends State<AuthScreen> {
           (String u, String p) => ApiClient.post('/auth/login', body: {'username': u, 'password': p}, auth: false);
       final data = await call(username, password);
 
-      // Save auth state
+      // Önceki oturumun kaydı yeni token'dan ÖNCE silinir: ikisi hiçbir an birlikte durmasın
+      await SessionStore.clear();
       await ApiClient.saveToken(data['token'] as String);
       AppConstants.currentUser = data['username'];
       AppConstants.currentRole = data['role'];
@@ -97,6 +99,9 @@ class _AuthScreenState extends State<AuthScreen> {
         await StreetStore.load();
         if (!mounted) return;
         final code = '${z['street']}';
+        await SessionStore.openFor(
+            streetCode: code, streetName: StreetStore.displayName(code), zoneId: z['id'], zoneName: z['zoneName']);
+        if (!mounted) return;
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(

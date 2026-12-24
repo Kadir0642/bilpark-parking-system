@@ -12,7 +12,8 @@ import 'core/license.dart';
 import 'core/live_sync.dart';
 import 'core/refresh_coalescer.dart';
 import 'core/session.dart';
-import 'core/spot_events.dart';
+import 'core/session_store.dart';
+import 'core/street_feed.dart';
 import 'core/tariff.dart';
 import 'core/unsent_entries.dart';
 import 'core/user_update.dart';
@@ -25,6 +26,7 @@ import 'screens/parking_map_screen.dart';
 import 'widgets/attention_bar.dart';
 import 'widgets/bp_snack.dart';
 import 'widgets/license_banner.dart';
+import 'widgets/session_owner_bar.dart';
 
 const String _themeModeKey = 'themeMode';
 const String _legacyDarkKey = 'isDarkMode';
@@ -68,11 +70,34 @@ void main() async {
   errorLog.install();
   final prefs = await SharedPreferences.getInstance();
   themeNotifier.value = await loadThemeMode(prefs);
-  runApp(const BilParkApp());
+  runApp(BilParkApp(session: await restoreSession(prefs)));
+}
+
+/// Aynı gün içinde yeniden açılışta oturumu kaldığı yerden sürdürür (ağ gerekmez); olmazsa null ve giriş ekranı.
+/// Kullanıcı, kuyruk ve günlük yüklenmeden ÖNCE bilinir: bekleyen kayıtlar sahibine göre süzülür.
+Future<SessionRecord?> restoreSession(SharedPreferences prefs, {DateTime? now}) async {
+  final token = await ApiClient.getToken();
+  final rec = await SessionStore.restore(prefs, token: token, now: now);
+  if (rec == null) {
+    if (token != null) await ApiClient.clearToken();
+    return null;
+  }
+  AppConstants.currentUser = rec.user;
+  AppConstants.currentRole = rec.role;
+  final assigned = rec.assignedZoneId;
+  AppConstants.assignedZone = assigned == null ? null : {'id': assigned};
+  final catalog = await SessionStore.loadCatalog();
+  final tariff = catalog?.tariff;
+  VehicleTypeStore.applyList(catalog?.vehicleTypes);
+  if (tariff is Map) TariffStore.applyPayload(Map<String, dynamic>.from(tariff));
+  return rec;
 }
 
 class BilParkApp extends StatelessWidget {
-  const BilParkApp({super.key});
+  /// Kaldığı yerden sürdürülen oturum; null: giriş ekranı.
+  final SessionRecord? session;
+
+  const BilParkApp({super.key, this.session});
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +118,11 @@ class BilParkApp extends StatelessWidget {
               child: AttentionHost(child: child ?? const SizedBox.shrink()),
             );
           },
-          home: const AuthScreen(),
+          home: const AuthScreen(), // '/' her zaman giriş ekranıdır (çıkışta buraya dönülür)
+          onGenerateInitialRoutes: (_) => [
+            MaterialPageRoute<void>(
+                builder: (_) => session == null ? const AuthScreen() : MainContainer.restored(session!)),
+          ],
         );
       },
     );
@@ -106,11 +135,25 @@ class MainContainer extends StatefulWidget {
   final int? zoneId;
   final String? zoneName;
 
-  const MainContainer({super.key, required this.streetCode, required this.streetName, this.zoneId, this.zoneName});
+  /// Uygulama yeniden açıldı ve oturum şifre sorulmadan sürdü.
+  final bool restored;
+
+  const MainContainer({super.key, required this.streetCode, required this.streetName, this.zoneId, this.zoneName})
+      : restored = false;
+
+  MainContainer.restored(SessionRecord s, {super.key})
+      : streetCode = s.streetCode,
+        streetName = s.streetName,
+        zoneId = s.zoneId,
+        zoneName = s.zoneName,
+        restored = true;
 
   @override
   State<MainContainer> createState() => _MainContainerState();
 }
+
+/// Sunucudan okunan, araç listesi dışındaki ekran verileri. Listenin tek sahibi [StreetFeed]'dir.
+enum _Data { summary, history, runaways }
 
 class _MainContainerState extends State<MainContainer> with WidgetsBindingObserver {
   static const int _home = 0, _street = 1, _history = 2, _runaways = 3;
@@ -118,27 +161,46 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
   static int _live = 0; // ağaçtaki kabuk sayısı (yeniden girişte eskisi yenisinden sonra kapanabilir)
 
   int _index = _home;
-  // Cadde ekranı baştan kurulur ve hiç atılmaz (bekleyen işlemler ve yoklama onda yaşar); diğerleri ilk açılışta kurulur.
+  // Cadde ekranı baştan kurulur ve hiç atılmaz; Geçmiş ve Kaçaklar ilk açılışta kurulur.
   final Set<int> _visited = {_home, _street};
   final _dashKey = GlobalKey<DashboardScreenState>();
   final _mapKey = GlobalKey<ParkingMapScreenState>();
   final _historyKey = GlobalKey<HistoryScreenState>();
   final _runawayKey = GlobalKey<HistoryScreenState>();
 
-  StreamSubscription<SyncEvent>? _eventSub;
-  StreamSubscription<void>? _reloadSub;
+  /// İçerideki araçların tek sahibi; Ana sayfa ve Cadde yalnızca bunu dinler.
+  late final StreetFeed _feed = StreetFeed(
+      street: widget.streetCode,
+      zoneId: widget.zoneId,
+      cursor: liveSync.cursor,
+      lastSync: () => liveSync.lastSync.value);
 
-  // Canlı olay kaynaklı yenilemeler: olaylar yerelde uygulanır, sunucudan okuma tek yerde birleştirilir
-  // (en çok 2,5 sn'de bir), yalnızca GÖRÜNEN sekme için ve uygulama öndeyken yapılır.
+  final List<StreamSubscription<Object?>> _subs = [];
+
+  // Özet, geçmiş ve kaçaklar olayla eskir; okuma birleştirilir (en çok 2,5 sn'de bir), yalnızca GÖRÜNEN sekme için ve
+  // uygulama öndeyken yapılır.
   late final RefreshCoalescer _gate =
       RefreshCoalescer(action: _backgroundRefresh, canRun: () => _foreground);
   bool _foreground = true;
-  final Set<RefreshTarget> _dirty = {}; // eskidiği bilinen ama henüz çekilmemiş veriler
-  final Map<RefreshTarget, DateTime> _fetchedAt = {};
-  final DateTime _startedAt = DateTime.now();
+  final Set<_Data> _dirty = {}; // eskidiği bilinen ama henüz çekilmemiş veriler
+  final Map<_Data, DateTime> _fetchedAt = {};
 
-  /// Sekme verisi bu süreden eskiyse (olay gelmese de) sekmeye dönüşte tazelenir.
-  static const Duration _maxAge = Duration(seconds: 60);
+  /// Olay gelmese de bu süreden eski özet/geçmiş, sekmeye dönüşte tazelenir (ör. aynı görevlinin başka telefonu).
+  static const Duration _maxAge = Duration(minutes: 10);
+
+  /// Arka planda bu kadar kalınca canlı bağlantı ve zamanlayıcılar durur. Fotoğraf, telefon görüşmesi, mesaj gibi kısa
+  /// çıkışlar bağlantıyı koparmasın; 60 sn aynı zamanda sessiz bağlantının ölü sayıldığı süredir, daha uzunu arka
+  /// planda telefonu 25 sn'de bir uyandırmaktan başka işe yaramaz.
+  static const Duration _backgroundLimit = Duration(seconds: 60);
+  Timer? _suspendTimer;
+  DateTime? _awaySince;
+  Timer? _minute; // gün dönümü denetimi (yalnızca öndeyken)
+
+  // Sürdürülen oturum
+  late bool _askOwner = widget.restored && AppConstants.currentUser != null;
+  late bool _unconfirmed = widget.restored; // /me ile henüz teyit edilmedi
+  bool _confirming = false;
+  bool _leaving = false;
 
   // Bağlantı gelince çevrimdışı giriş kuyruğu boşaltılır; bir kesintiden sonra bütün telefonlar aynı anda
   // göndermesin diye başlangıç 0-20 sn rastgele geciktirilir.
@@ -146,8 +208,10 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     if (liveSync.status.value != LiveStatus.online) return;
     entryQueue.flushLater();
     unawaited(exitJournal.checkOpen()); // sonucu belirsiz ödeme/kaçak sunucudan sorulur (yalnızca okuma)
+    unawaited(_confirmSession());
+    _feed.onOnline();
     // Bağlantı yokken çekilemeyen veriler
-    if (_dirty.intersection(_targetsOf(_index)).isNotEmpty) _gate.request();
+    if (_dirty.intersection(_dataOf(_index)).isNotEmpty) _gate.request();
   }
 
   @override
@@ -155,27 +219,24 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _live++;
-    TariffStore.load();
-    VehicleTypeStore.load();
     LicenseStore.attach();
-    LicenseStore.load();
-    _eventSub = liveSync.events.listen(_onEvent);
-    _reloadSub = liveSync.reloads.listen((_) {
-      // Açılışta ekranlar ve depolar zaten kendi verisini yükledi; ilk senkron yüklemesi çifte çekim yapmasın
-      final fresh = DateTime.now().difference(_startedAt) < const Duration(seconds: 5);
-      if (!fresh) {
-        TariffStore.load();
-        VehicleTypeStore.load();
-        LicenseStore.load();
-      }
-      _markAllDirty(skipFresh: true);
-      _gate.request();
-    });
+    TariffStore.current.addListener(_saveCatalog);
+    VehicleTypeStore.active.addListener(_saveCatalog);
+    _subs.addAll([
+      liveSync.events.listen(_onEvent),
+      liveSync.reloads.listen(_onReload),
+      entryQueue.results.listen(_onQueueResult),
+      exitJournal.events.listen(_onExitEvent),
+    ]);
     liveSync.onDeactivated = _onDeactivated;
     entryQueue.load().then((_) => entryQueue.flushLater(maxJitter: const Duration(seconds: 5)));
     exitJournal.load().then((_) => exitJournal.checkOpen());
     unsentEntries.load();
     liveSync.status.addListener(_onLiveStatus);
+    if (widget.restored) unawaited(_feed.restore());
+    unawaited(_confirmSession());
+    _feed.setVisible(true);
+    _startMinute();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       Attention.active.value = true;
@@ -186,16 +247,24 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _suspendTimer?.cancel();
+    _minute?.cancel();
     _pages.dispose();
     _gate.dispose();
-    _eventSub?.cancel();
-    _reloadSub?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _feed.dispose();
+    TariffStore.current.removeListener(_saveCatalog);
+    VehicleTypeStore.active.removeListener(_saveCatalog);
     liveSync.status.removeListener(_onLiveStatus);
-    liveSync.onDeactivated = null;
-    ApiClient.onReadOnly = null;
-    LicenseStore.reset();
-    liveSync.stop();
     _live--;
+    if (_live == 0) {
+      liveSync.onDeactivated = null;
+      ApiClient.onReadOnly = null;
+      LicenseStore.reset();
+      liveSync.stop();
+    }
     // Oturum hangi yolla kapanırsa kapansın otomatik gönderim durur; kayıtlar diskte bekler. Kare bitince yapılır:
     // bu değişiklikler üstteki bandı yeniden çizdirir, ağaç sökülürken çizim istenemez.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -207,35 +276,63 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     super.dispose();
   }
 
+  // --- Ön plan / arka plan ---
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    if (_foreground) {
-      ApiClient.renewConnections(); // arka planda bekleyen bağlantılar ölmüş olabilir
-      liveSync.reconnectNow();
-      unawaited(exitJournal.checkOpen());
-      entryQueue.flushLater(maxJitter: const Duration(seconds: 5));
-      // Arka plandayken biriken olaylar tek yenilemeyle yetişir; uzun süre kapalı kaldıysa görünen sekme tazelenir
-      _gate.resume();
-      _flushTab(_index, includeAged: true);
-    }
+    _updateFeedVisibility();
+    if (_foreground) return _onForeground();
+    _minute?.cancel();
+    _minute = null;
+    if (state == AppLifecycleState.inactive) return; // bildirim perdesi, izin penceresi: hâlâ ekranda
+    _awaySince ??= DateTime.now();
+    _suspendTimer ??= Timer(_backgroundLimit, liveSync.pause);
+    unawaited(_feed.saveNow()); // Android süreci bundan sonra her an öldürebilir
   }
 
-  /// Bir sekmenin gösterdiği veriler.
-  Set<RefreshTarget> _targetsOf(int tab) => switch (tab) {
-        _home => {RefreshTarget.dashSpots, RefreshTarget.dashSummary},
-        _street => {RefreshTarget.map},
-        _history => {RefreshTarget.history},
-        _ => {RefreshTarget.runaways},
+  void _onForeground() {
+    final away = _awaySince;
+    _awaySince = null;
+    _suspendTimer?.cancel();
+    _suspendTimer = null;
+    if (!SessionStore.isToday(DateTime.now())) {
+      unawaited(_signOut(_newDayMessage, settle: const Duration(seconds: 4)));
+      return;
+    }
+    _startMinute();
+    ApiClient.renewConnections(); // arka planda bekleyen bağlantılar ölmüş olabilir
+    // Android arka plandaki süreci dondurunca zamanlayıcı da çalışmaz: geçen süreye bakılır
+    if (away != null && DateTime.now().difference(away) >= _backgroundLimit) liveSync.pause();
+    liveSync.resume(); // duraklatıldıysa kaldığı sürümden sürer; liste yeniden yüklenmez
+    unawaited(exitJournal.checkOpen());
+    entryQueue.flushLater(maxJitter: const Duration(seconds: 5));
+    _gate.resume();
+    _flushTab(_index, includeAged: true);
+  }
+
+  static const String _newDayMessage = 'Yeni gün başladı. Devam etmek için yeniden giriş yapın.';
+
+  void _startMinute() => _minute ??= Timer.periodic(const Duration(minutes: 1), (_) {
+        // Görevli o an bir form ya da araç detayındaysa yarım bırakılmaz; bağlantı yoksa yeniden giremeyeceği için
+        // beklenir. İkisi de geçince (ya da uygulama kapanıp açılınca) oturum biter.
+        if (SessionStore.isToday(DateTime.now()) || !mounted) return;
+        if (liveSync.status.value != LiveStatus.online || ModalRoute.of(context)?.isCurrent != true) return;
+        if (exitJournal.waiting.isNotEmpty) return;
+        unawaited(_signOut(_newDayMessage));
+      });
+
+  void _updateFeedVisibility() => _feed.setVisible(_foreground && (_index == _home || _index == _street));
+
+  // --- Araç listesi dışındaki veriler ---
+
+  /// Bir sekmenin gösterdiği veriler (araç listesi hariç).
+  Set<_Data> _dataOf(int tab) => switch (tab) {
+        _home => {_Data.summary},
+        _street => const {},
+        _history => {_Data.history},
+        _ => {_Data.runaways},
       };
-
-  void _markAllDirty({bool skipFresh = false}) {
-    final now = DateTime.now();
-    for (final t in RefreshTarget.values) {
-      if (skipFresh && now.difference(_fetchedAt[t] ?? _startedAt) < const Duration(seconds: 3)) continue;
-      _dirty.add(t);
-    }
-  }
 
   /// [tab] sekmesinin kirli (ve [includeAged] ise eskimiş ya da bağlantı kopukken ziyaret edilen) verilerini çeker.
   /// [includeAged] kullanıcının ekrana dönüşüdür; değilse arka plan okumasıdır (sunucu yoğunken yinelenmez).
@@ -244,10 +341,10 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     if (!mounted) return null;
     final now = DateTime.now();
     final aged = includeAged && liveSync.status.value != LiveStatus.online;
-    final todo = <RefreshTarget>{};
-    for (final t in _targetsOf(tab)) {
-      final old = includeAged && now.difference(_fetchedAt[t] ?? _startedAt) > _maxAge;
-      if (_dirty.contains(t) || old || aged) todo.add(t);
+    final todo = <_Data>{};
+    for (final t in _dataOf(tab)) {
+      final last = _fetchedAt[t];
+      if (_dirty.contains(t) || aged || (includeAged && last != null && now.difference(last) > _maxAge)) todo.add(t);
     }
     if (todo.isEmpty) return null;
     _dirty.removeAll(todo);
@@ -255,33 +352,11 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
       _fetchedAt[t] = now;
     }
     final background = !includeAged;
-    ApiException? error;
-    switch (tab) {
-      case _home:
-        final dash = _dashKey.currentState;
-        await dash?.refresh(
-          spots: todo.contains(RefreshTarget.dashSpots),
-          summary: todo.contains(RefreshTarget.dashSummary),
-          vehicleTypes: includeAged, // araç tipleri olayla değil, ekrana dönüşte tazelenir (TYPES olayı ayrıca işlenir)
-          background: background,
-        );
-        error = dash?.lastFetchError;
-      case _street:
-        // Kendi işlemimizin yenilemesi az önce çektiyse yinelenen istek atlanır
-        // Atlandıysa (az önce başlamış bir çekme olay öncesini görmüş olabilir) bir kez daha zamanlanır
-        final map = _mapKey.currentState;
-        final ran = await map?.fetchActiveVehicles(minAge: const Duration(seconds: 2), background: background);
-        if (ran == false && mounted) {
-          _dirty.add(RefreshTarget.map);
-          _gate.request();
-          return null;
-        }
-        error = map?.lastFetchError;
-      case _history:
-        error = await _historyKey.currentState?.refresh(background: background);
-      case _runaways:
-        error = await _runawayKey.currentState?.refresh(background: background);
-    }
+    final error = await switch (tab) {
+      _home => _dashKey.currentState?.refreshSummary(background: background),
+      _history => _historyKey.currentState?.refresh(background: background),
+      _ => _runawayKey.currentState?.refresh(background: background),
+    };
     if (error != null) _dirty.addAll(todo);
     return error;
   }
@@ -289,9 +364,30 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
   Future<void> _backgroundRefresh() async =>
       RefreshDeferred.throwIfBusy(await _flushTab(_index, includeAged: false));
 
-  bool _isMine(SyncEvent e) {
-    if (e.zoneId != null && widget.zoneId != null) return e.zoneId == widget.zoneId;
-    return e.street == null || e.street == widget.streetCode;
+  void _stale(Set<_Data> data) {
+    _dirty.addAll(data);
+    _gate.request();
+  }
+
+  // --- Canlı senkron ---
+
+  /// Oturumun başlangıç sürümü alındı ya da arada kaçan olaylar oynatılamıyor: bütün ekran verisi baştan alınır.
+  /// Yüklemeler sürüm alındıktan SONRA başlar; önce başlasaydı aradaki değişikliğin olayı hiç gelmezdi.
+  void _onReload(SyncReload why) {
+    TariffStore.load();
+    VehicleTypeStore.load();
+    LicenseStore.load();
+    _feed.resync();
+    _dirty.addAll({
+      _Data.summary,
+      if (_visited.contains(_history)) _Data.history,
+      if (_visited.contains(_runaways)) _Data.runaways,
+    });
+    if (_foreground) {
+      unawaited(_flushTab(_index, includeAged: false).then((e) {
+        if (e != null) _gate.request();
+      }));
+    }
   }
 
   void _onEvent(SyncEvent e) {
@@ -327,20 +423,108 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
         if (who == AppConstants.currentUser) _onUserUpdated(e.payload);
       case 'VEHICLE_ENTERED' || 'VEHICLE_EXITED' || 'VEHICLE_RUNAWAY' || 'VEHICLE_CANCELLED' || 'RECORD_CANCELLED':
         exitJournal.onVehicleEvent(e.payload['plate']);
-        if (!_isMine(e)) return;
-        // 1) Yük yeterliyse araç listesine ağsız uygulanır (çıkan araç silinir, giren eklenir)
-        _dashKey.currentState?.applyEvent(e);
-        _mapKey.currentState?.applyEvent(e);
-        // 2) Geri kalan (özet, geçmiş, borç bilgisi) birleştirilmiş tek yenilemeyle, yalnızca görünen sekme için
-        _dirty.addAll(targetsForEvent(e.type));
-        _gate.request();
+        if (!_feed.isMine(e)) return;
+        _feed.onEvent(e);
+        // Başkasının çıkışı bu görevlinin özetini değiştirmez; kendi çıkışı [_onExitEvent] ile gelir
+        switch (e.type) {
+          case 'VEHICLE_EXITED':
+            _stale({_Data.history});
+          case 'VEHICLE_RUNAWAY':
+            _stale({_Data.runaways});
+          case 'RECORD_CANCELLED':
+            _stale({_Data.summary, _Data.history, _Data.runaways});
+        }
     }
   }
 
+  // --- Kendi işlemlerimizin sonucu ---
+
+  void _onQueueResult(EntrySendResult r) {
+    if (r.kind == EntryResultKind.sent) {
+      _feed.checkedIn(r.body, sentAt: r.sentAt);
+    } else if (r.entry.street == widget.streetCode && r.entry.zoneId == widget.zoneId) {
+      _feed.requestList(); // sunucu reddetti: eldeki liste gerçeği göstermiyor olabilir
+    }
+  }
+
+  void _onExitEvent(ExitEvent e) {
+    switch (e.kind) {
+      case ExitEventKind.saved || ExitEventKind.confirmed:
+        _feed.left(e.intent.spotId);
+        _stale({_Data.summary, e.intent.kind == ExitKind.checkOut ? _Data.history : _Data.runaways});
+      case ExitEventKind.problem when e.intent.state == ExitState.closedElsewhere:
+        _feed.left(e.intent.spotId);
+      case ExitEventKind.problem when e.intent.state == ExitState.notSaved:
+        _feed.requestList();
+      case ExitEventKind.problem:
+        break; // sonuç belirsiz: doğrusunu akış ya da işlem günlüğünün sorgusu getirir
+    }
+  }
+
+  void _saveCatalog() => unawaited(SessionStore.saveCatalog(
+      tariff: TariffStore.lastPayload, vehicleTypes: [for (final t in VehicleTypeStore.active.value) t.toJson()]));
+
+  // --- Oturum ---
+
+  /// Sürdürülen oturumu sunucudan teyit eder. Yanıt alınamazsa çalışma sürer, bağlantı gelince yeniden sorulur;
+  /// gerçek 401'i ApiClient ele alır.
+  Future<void> _confirmSession() async {
+    if (!_unconfirmed || _confirming) return;
+    _confirming = true;
+    try {
+      final me = await ApiClient.get('/me', background: true);
+      if (!mounted || me is! Map) return;
+      _unconfirmed = false;
+      final role = me['role'] as String?;
+      final zoneId = (me['zoneId'] as num?)?.toInt();
+      if (role != AppConstants.currentRole || zoneId != (AppConstants.assignedZone?['id'] as num?)?.toInt()) {
+        await _applyUserChange(role, zoneId, me['zoneName'] as String?);
+      }
+    } on ApiException {
+      // çevrimdışı ya da sunucu yoğun
+    } finally {
+      _confirming = false;
+    }
+  }
+
+  /// "Ben değilim": telefon başkasında. Önceki görevlinin vardiyası sunucuda kapatılmaz (o karar onundur); bekleyen
+  /// kayıtları bağlantı varsa onun adına gönderilmeye çalışılır, kalanı telefonda onun adıyla bekler.
+  Future<void> _notMe() async {
+    if (_leaving) return;
+    if (liveSync.status.value == LiveStatus.offline && !await _leaveOffline()) return;
+    if (!mounted) return;
+    setState(() => _leaving = true);
+    final send = liveSync.status.value == LiveStatus.online && !PendingWork.current().isEmpty;
+    await _signOut(null, settle: send ? const Duration(seconds: 5) : Duration.zero);
+  }
+
+  /// Bağlantı yokken çıkan kimse yeniden giremez; yanlış dokunuş görevliyi çalışamaz bırakmasın.
+  Future<bool> _leaveOffline() async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const Text('Şu an bağlantı yok'),
+          content: const Text('Şimdi çıkarsanız bağlantı gelene kadar kimse giriş yapamaz.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, true), child: const Text('Yine de çık')),
+            FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(BpSize.tap, BpSize.tap)),
+                onPressed: () => Navigator.pop(d, false),
+                child: const Text('Vazgeç')),
+          ],
+        ),
+      ) ??
+      false;
+
+  bool _signingOut = false;
+
   /// Oturumu kapatıp giriş ekranına döner. Onaylanmış işlemler token silinmeden önce gönderilir; gönderilemeyen
   /// telefonda kalır ve yeniden girişte görünür. [logoutFirst]: vardiya sunucuda da kapatılmaya çalışılır.
-  Future<void> _signOut(String? message, {bool logoutFirst = false}) async {
-    await settlePendingWork(limit: const Duration(seconds: 10));
+  Future<void> _signOut(String? message,
+      {bool logoutFirst = false, Duration settle = const Duration(seconds: 10)}) async {
+    if (_signingOut) return;
+    _signingOut = true;
+    if (settle > Duration.zero) await settlePendingWork(limit: settle);
     await closeSession(notifyServer: logoutFirst); // sunucuya ulaşılamasa da yerel çıkış yapılır
     final nav = navigatorKey.currentState;
     if (nav == null) return;
@@ -373,20 +557,23 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
       } catch (_) {
         // /me alınamazsa olay yükü kullanılır
       }
-      if (!mounted) return;
-      switch (decideUserUpdate(role: role, zoneId: zoneId, currentZoneId: widget.zoneId)) {
-        case UserUpdateAction.none:
-          return;
-        case UserUpdateAction.roleChanged:
-          await _signOut('Hesabınızın rolü değiştirildi. Saha uygulaması yalnızca memurlar içindir.');
-        case UserUpdateAction.zoneChanged:
-          await _askRelogin('Sahanız değiştirildi: ${zoneName ?? 'yeni saha'}. '
-              'Açık vardiyanız eski sahada kalır; yeni sahada çalışmak için yeniden giriş yapın.');
-        case UserUpdateAction.zoneRemoved:
-          await _askRelogin('Size atanmış saha kalmadı. Yöneticinize başvurun.');
-      }
+      if (mounted) await _applyUserChange(role, zoneId, zoneName);
     } finally {
       _handlingUserUpdate = false;
+    }
+  }
+
+  Future<void> _applyUserChange(String? role, int? zoneId, String? zoneName) async {
+    switch (decideUserUpdate(role: role, zoneId: zoneId, currentZoneId: widget.zoneId)) {
+      case UserUpdateAction.none:
+        return;
+      case UserUpdateAction.roleChanged:
+        await _signOut('Hesabınızın rolü değiştirildi. Saha uygulaması yalnızca memurlar içindir.');
+      case UserUpdateAction.zoneChanged:
+        await _askRelogin('Sahanız değiştirildi: ${zoneName ?? 'yeni saha'}. '
+            'Açık vardiyanız eski sahada kalır; yeni sahada çalışmak için yeniden giriş yapın.');
+      case UserUpdateAction.zoneRemoved:
+        await _askRelogin('Size atanmış saha kalmadı. Yöneticinize başvurun.');
     }
   }
 
@@ -414,6 +601,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
   void _select(int i) {
     final firstVisit = _visited.add(i);
     setState(() => _index = i);
+    _updateFeedVisibility();
     final cur = _pages.hasClients ? _pages.page?.round() : null;
     if (cur != null && cur != i) {
       _target = i;
@@ -424,7 +612,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     if (firstVisit) {
       // ilk kurulumda ekran kendi verisini çeker
       final now = DateTime.now();
-      for (final t in _targetsOf(i)) {
+      for (final t in _dataOf(i)) {
         _dirty.remove(t);
         _fetchedAt[t] = now;
       }
@@ -432,6 +620,23 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
     }
     _flushTab(i, includeAged: true); // yalnızca eskimiş/kirli ya da bağlantı kopukken
   }
+
+  /// Şerit görünürken durum çubuğu boşluğunu o üstlenir.
+  Widget _withOwnerBar(Widget pages) => Column(
+        children: [
+          if (_askOwner)
+            SessionOwnerBar(
+              user: AppConstants.currentUser ?? '',
+              leaving: _leaving,
+              onNotMe: _notMe,
+              onConfirm: () => setState(() => _askOwner = false),
+            ),
+          Expanded(
+              child: Builder(
+                  builder: (context) =>
+                      MediaQuery.removePadding(context: context, removeTop: _askOwner, child: pages))),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -443,7 +648,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
       child: Scaffold(
         body: LicenseBannerHost(
           // Kaydırarak sekme değişir; tüm sayfalar canlı tutulur (Cadde ekranı hiç atılmaz).
-          child: PageView(
+          child: _withOwnerBar(PageView(
             controller: _pages,
             allowImplicitScrolling: true, // komşu sayfa (Cadde) baştan kurulur
             onPageChanged: (i) {
@@ -452,6 +657,9 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
             children: [
               _KeepAlive(child: DashboardScreen(
                 key: _dashKey,
+                feed: _feed,
+                onNotMe: _askOwner ? null : _notMe, // üstteki şerit açıkken düğme orada
+                leaving: _leaving,
                 streetCode: widget.streetCode,
                 streetName: widget.streetName,
                 zoneId: widget.zoneId,
@@ -469,6 +677,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
               _KeepAlive(
                   child: ParkingMapScreen(
                 key: _mapKey,
+                feed: _feed,
                 streetCode: widget.streetCode,
                 streetName: widget.streetName,
                 zoneId: widget.zoneId,
@@ -491,7 +700,7 @@ class _MainContainerState extends State<MainContainer> with WidgetsBindingObserv
                           showOnlyRunaways: true)
                       : const SizedBox.shrink()),
             ],
-          ),
+          )),
         ),
         bottomNavigationBar: NavigationBar(
           selectedIndex: _index,

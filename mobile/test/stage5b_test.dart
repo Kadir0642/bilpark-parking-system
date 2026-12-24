@@ -19,7 +19,7 @@ final _vehicle = {
 
 Widget _detail({
   Future<void> Function(String, String)? cancel,
-  VoidCallback? onCancelled,
+  void Function(bool)? onCancelled,
 }) => MaterialApp(
   theme: BilParkTheme.light(),
   home: Scaffold(
@@ -95,7 +95,7 @@ void main() {
         tester,
         _detail(
           cancel: (p, r) async => sent = '$p|$r',
-          onCancelled: () => refreshed = true,
+          onCancelled: (done) => refreshed = done,
         ),
       );
       await _openDialog(tester);
@@ -125,7 +125,7 @@ void main() {
             'ALREADY_PROCESSED',
             'Araç zaten çıkış yapmış.',
           ),
-          onCancelled: () => refreshed = true,
+          onCancelled: (done) => refreshed = !done,
         ),
       );
       await _openDialog(tester);

@@ -3,18 +3,21 @@ import 'settings_screen.dart';
 import '../core/api_client.dart';
 import '../core/constants.dart';
 import '../core/format.dart';
-import '../core/live_sync.dart';
 import '../core/refresh_coalescer.dart';
-import '../core/spot_events.dart';
-import '../core/spot_list.dart';
+import '../core/shift_summary.dart';
+import '../core/spot_store.dart';
+import '../core/street_feed.dart';
 import '../core/tariff.dart';
 import '../core/vehicle_types.dart';
 import '../core/theme.dart';
 import '../widgets/bp_header.dart';
 import '../widgets/connection_banner.dart';
 import '../widgets/license_banner.dart';
+import '../widgets/stale_list_note.dart';
 
 class DashboardScreen extends StatefulWidget {
+  /// İçerideki araçlar (sayılar buradan).
+  final StreetFeed feed;
   final String streetCode; // sunucudaki cadde kodu
   final String streetName; // görünen cadde adı
   final int? zoneId;
@@ -23,8 +26,13 @@ class DashboardScreen extends StatefulWidget {
   final VoidCallback? onScanPlate;
   final VoidCallback? onManualEntry;
 
+  /// "Ben değilim": görevli adının yanındaki düğme; null ise gösterilmez.
+  final VoidCallback? onNotMe;
+  final bool leaving;
+
   const DashboardScreen({
     super.key,
+    required this.feed,
     required this.streetCode,
     required this.streetName,
     this.zoneId,
@@ -32,131 +40,39 @@ class DashboardScreen extends StatefulWidget {
     this.onOpenStreet,
     this.onScanPlate,
     this.onManualEntry,
+    this.onNotMe,
+    this.leaving = false,
   });
 
   @override
   State<DashboardScreen> createState() => DashboardScreenState();
 }
 
-class _Summary {
-  double collected = 0;
-  double cash = 0;
-  double pos = 0;
-  int paidCount = 0;
-  int runawayCount = 0;
-  int subscriptionExits = 0;
-}
-
 class DashboardScreenState extends State<DashboardScreen> {
-  int activeVehicleCount = 0;
-  int leftCount = 0;
-  int rightCount = 0;
-  int subscriberCount = 0;
-  _Summary? _summary;
+  ShiftSummary? _summary;
+  final ShiftSummaryLoader _loader = ShiftSummaryLoader();
+  final SingleFlight<void> _flight = SingleFlight();
 
   String get _title => zoneTitle(widget.streetName, widget.zoneName);
 
-  @override
-  void initState() {
-    super.initState();
-    refresh(vehicleTypes: false); // araç tiplerini açılışta MainContainer yükler
-  }
-
-  /// Son bilinen içerideki araçlar (sayılar buradan hesaplanır; canlı olaylar buna doğrudan uygulanır).
-  List<dynamic> _spots = const [];
-  final SpotFetchGuard _guard = SpotFetchGuard();
-  final SingleFlight<void> _statsFlight = SingleFlight(), _summaryFlight = SingleFlight();
-
-  /// Son [refresh] çağrısının hatası (başarılıysa null).
-  ApiException? lastFetchError;
-
-  /// [spots]: araç sayıları (GET /parking/filter), [summary]: vardiya özeti (GET /parking/history),
-  /// [vehicleTypes]: araç tipi listesi. Canlı olay tazelemeleri yalnızca gerekeni ister; ekrana dönüşte
-  /// hepsi tazelenir. [background]: canlı olay kaynaklı; sunucu yoğunken yeniden denenmez.
-  Future<void> refresh({bool spots = true, bool summary = true, bool vehicleTypes = true, bool background = false}) async {
-    ApiException? error;
-    // Bağlantı durumunu canlı senkron bandı gösterir; sayılar son değerde kalır
-    Future<void> quiet(Future<void> f) => f.then((_) {}, onError: (Object e) {
-          if (e is! ApiException) throw e;
-          error = e;
-        });
-    await Future.wait([
-      if (spots) quiet(_statsFlight.run(() => _fetchStats(background))),
-      if (summary) quiet(_summaryFlight.run(() => _fetchSummary(background))),
-      if (vehicleTypes) VehicleTypeStore.load(),
-    ]);
-    lastFetchError = error;
-  }
-
-  /// Canlı araç olayını sayılara doğrudan uygular (ağ yok). Değişiklik olduysa true.
-  bool applyEvent(SyncEvent e) {
-    _guard.record(e); // uçuştaki GET /parking/filter yanıtına da uygulanır
-    final next = applyVehicleEvent(_spots, e);
-    if (identical(next, _spots)) return false;
-    if (mounted) setState(() => _setSpots(next));
-    return true;
-  }
-
-  void _setSpots(List<dynamic> list) {
-    _spots = list;
-    activeVehicleCount = list.length;
-    leftCount = list.where((s) => s['side'] == 'LEFT' || s['side'] == null).length;
-    rightCount = list.where((s) => s['side'] == 'RIGHT').length;
-    subscriberCount = list.where((s) => s['hasSubscription'] == true).length;
-  }
-
-  Future<void> _fetchStats(bool background) async {
-    if (!mounted) return;
-    final id = _guard.begin();
+  /// Vardiya özeti. Hata döner; alınamazsa son bilinen rakamlar kalır, hiç alınamadıysa kartlarda "-" görünür.
+  /// İlk yüklemeyi ve olay sonrası tazelemeyi MainContainer ister. [background]: sunucu yoğunken yinelenmez.
+  Future<ApiException?> refreshSummary({bool background = false}) async {
     try {
-      var list = await fetchSpotList(widget.streetCode, background: background);
-      if (!mounted) return;
-      // Görevli yalnızca kendi bölgesini görür (harita ekranıyla aynı süzme)
-      if (widget.zoneId != null) {
-        list = list.where((s) => s['zone'] != null && s['zone']['id'] == widget.zoneId).toList();
-      }
-      list = _guard.finish(id, list); // çekme sırasında gelen çıkış/giriş olayları yanıta yeniden uygulanır
-      setState(() => _setSpots(list));
-    } finally {
-      _guard.cancel(id); // finish çağrıldıysa etkisiz; hata yolunda kayıt birikmesin
+      await _flight.run(() async {
+        if (!mounted) return;
+        final s = await _loader.load(
+            street: widget.streetCode, zoneId: widget.zoneId, user: AppConstants.currentUser, background: background);
+        if (mounted) setState(() => _summary = s);
+      });
+      return null;
+    } on ApiException catch (e) {
+      return e;
     }
   }
 
-  /// Vardiya özeti, mevcut geçmiş uç noktasından bugünün kayıtlarıyla hesaplanır (yeni API çağrısı yok).
-  /// Alınamazsa kartlarda "-" görünür.
-  Future<void> _fetchSummary(bool background) async {
-    if (!mounted) return;
-    final data = await ApiClient.get('/parking/history', query: {'street': widget.streetCode}, background: background);
-    if (!mounted) return;
-    final now = DateTime.now();
-    final user = AppConstants.currentUser;
-    final s = _Summary();
-    for (final r in (data is List ? data : const [])) {
-      if (r is! Map) continue;
-      final z = r['zone'];
-      if (widget.zoneId != null && z is Map && z['id'] != widget.zoneId) continue;
-      final who = r['collectedByUsername'];
-      if (user != null && who is String && who != user) continue;
-      final t = DateTime.tryParse('${r['exitTime'] ?? r['entryTime']}')?.toLocal();
-      if (t == null || t.year != now.year || t.month != now.month || t.day != now.day) continue;
-      final fee = r['fee'] is num ? (r['fee'] as num).toDouble() : 0.0;
-      if (r['status'] == 'RUNAWAY') {
-        s.runawayCount++;
-      } else if (r['status'] == 'PAID') {
-        s.paidCount++;
-        s.collected += fee;
-        switch (r['paymentMethod']) {
-          case 'CASH':
-            s.cash += fee;
-          case 'POS':
-            s.pos += fee;
-          case 'SUBSCRIPTION':
-            s.subscriptionExits++;
-        }
-      }
-    }
-    setState(() => _summary = s);
-  }
+  /// Görevli ekranı aşağı çekti: her şey sunucudan tazelenir.
+  Future<void> _pull() => Future.wait([widget.feed.refresh(), refreshSummary(), VehicleTypeStore.load()]);
 
   @override
   Widget build(BuildContext context) {
@@ -181,9 +97,24 @@ class DashboardScreenState extends State<DashboardScreen> {
                         children: [
                           Text(_title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
                           if (user != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 2),
-                              child: Text('Görevli: $user', style: TextStyle(fontSize: 14, color: c.text2)),
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 4,
+                              children: [
+                                Text.rich(
+                                  TextSpan(children: [
+                                    const TextSpan(text: 'Görevli: '),
+                                    TextSpan(
+                                        text: user, style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
+                                  ]),
+                                  style: TextStyle(fontSize: 16, color: c.text2),
+                                ),
+                                if (widget.onNotMe != null)
+                                  TextButton(
+                                    onPressed: widget.leaving ? null : widget.onNotMe,
+                                    child: Text(widget.leaving ? 'Çıkılıyor…' : 'Ben değilim'),
+                                  ),
+                              ],
                             ),
                         ],
                       ),
@@ -211,12 +142,17 @@ class DashboardScreenState extends State<DashboardScreen> {
           ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: refresh,
+              onRefresh: _pull,
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(BpSize.screenPad),
                 children: [
-                  _vehicleCard(c),
+                  StaleListNote(feed: widget.feed, padding: const EdgeInsets.only(bottom: 12)),
+                  // Araç giriş çıkışında yalnızca bu kart yeniden çizilir
+                  ListenableBuilder(
+                    listenable: Listenable.merge([widget.feed.rows, widget.feed.known]),
+                    builder: (_, _) => _vehicleCard(c),
+                  ),
                   const SizedBox(height: 16),
                   _tariffCard(c),
                   const SizedBox(height: 16),
@@ -252,6 +188,10 @@ class DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _vehicleCard(BilParkColors c) {
+    final spots = widget.feed.rows.value;
+    final known = widget.feed.known.value; // liste hiç alınamadıysa "0 araç" demek yanlış olur
+    int count(bool Function(SpotRow) test) => spots.where(test).length;
+    final right = count((s) => s['side'] == 'RIGHT'), subs = count((s) => s['hasSubscription'] == true);
     return Material(
       color: c.primary,
       borderRadius: BorderRadius.circular(BpSize.rLg),
@@ -267,10 +207,12 @@ class DashboardScreenState extends State<DashboardScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Sahadaki araç', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.onPrimary)),
-                    Text('$activeVehicleCount',
+                    Text(known ? '${spots.length}' : '-',
                         style: TextStyle(fontSize: 48, fontWeight: FontWeight.w800, height: 1.1, color: c.onPrimary)),
                     Text(
-                      'Sol $leftCount · Sağ $rightCount${subscriberCount > 0 ? ' · $subscriberCount abone' : ''}',
+                      known
+                          ? 'Sol ${spots.length - right} · Sağ $right${subs > 0 ? ' · $subs abone' : ''}'
+                          : 'Liste henüz alınamadı',
                       style: TextStyle(fontSize: 14, color: c.onPrimary),
                     ),
                   ],
@@ -415,6 +357,11 @@ class DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(height: 12),
             Text('Nakit ${formatMoney(s.cash)} · POS ${formatMoney(s.pos)} · Abonelik ${s.subscriptionExits} çıkış',
                 style: TextStyle(fontSize: 14, color: c.text2)),
+            if (s.maybeIncomplete) ...[
+              const SizedBox(height: 8),
+              Text('Bu rakamlar eksik olabilir: yalnızca caddenin son ${ShiftSummary.historyLimit} kaydına bakıldı.',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.text)),
+            ],
           ] else ...[
             const SizedBox(height: 12),
             Text('Özet yüklenemedi. Yenilemek için aşağı çekin.', style: TextStyle(fontSize: 14, color: c.text2)),

@@ -25,8 +25,8 @@ class VehicleDetailScreen extends StatefulWidget {
   final void Function(String method, double amount) onPay;
   final VoidCallback onRunaway;
 
-  /// Giriş iptal edilince (ya da araç zaten çıkmışsa) liste yenilemesi için çağrılır.
-  final VoidCallback? onCancelled;
+  /// Giriş iptali sonuçlandı. true: iptal edildi; false: sunucu reddetti (araç zaten çıkmış olabilir).
+  final void Function(bool cancelled)? onCancelled;
 
   /// Giriş iptali isteği (POST /parking/spots/cancel). Testte değiştirilebilir.
   final Future<void> Function(String plate, String reason)? cancelEntry;
@@ -203,7 +203,8 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
       // 404/409: araç zaten çıkmış olabilir; liste eskimiştir
       messenger.showSnackBar(bpSnackBar(context, result.message, tone: BadgeTone.warning));
     }
-    widget.onCancelled?.call();
+    // Yanıt hiç gelmediyse sonuç belirsizdir; doğrusunu canlı akış getirir
+    if (result is! ApiException || result.statusCode != null) widget.onCancelled?.call(result == true);
     Navigator.of(context).maybePop();
   }
 

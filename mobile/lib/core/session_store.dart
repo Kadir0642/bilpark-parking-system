@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'constants.dart';
 
 /// Türkiye saatiyle gün ("2026-12-24"). Türkiye yıl boyu UTC+3'tür; telefonun saat dilimine bakılmaz.
 String istanbulDay(DateTime t) => t.toUtc().add(const Duration(hours: 3)).toIso8601String().substring(0, 10);
@@ -97,7 +98,22 @@ class SessionStore {
     return null;
   }
 
-  /// Giriş yapıldı ve saha belli oldu.
+  /// Giriş yapıldı ve saha belli oldu: [AppConstants]'taki kullanıcı için kayıt açar.
+  static Future<void> openFor({required String streetCode, required String streetName, int? zoneId, String? zoneName}) async {
+    final user = AppConstants.currentUser;
+    if (user == null) return;
+    await open(SessionRecord(
+      user: user,
+      role: AppConstants.currentRole,
+      assignedZoneId: (AppConstants.assignedZone?['id'] as num?)?.toInt(),
+      streetCode: streetCode,
+      streetName: streetName,
+      zoneId: zoneId,
+      zoneName: zoneName,
+      day: istanbulDay(DateTime.now()),
+    ));
+  }
+
   static Future<void> open(SessionRecord rec) async {
     _current = rec;
     final prefs = await SharedPreferences.getInstance();

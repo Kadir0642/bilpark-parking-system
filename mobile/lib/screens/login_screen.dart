@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
+import '../core/session_store.dart';
 import '../core/streets.dart';
 import '../core/theme.dart';
 import '../main.dart';
@@ -78,6 +80,8 @@ class _LoginScreenState extends State<LoginScreen> {
   void _start() {
     final s = _selected;
     if (s == null) return;
+    unawaited(SessionStore.openFor(
+        streetCode: s.street.code, streetName: s.street.displayName, zoneId: s.zone?.id, zoneName: s.zone?.zoneName));
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
