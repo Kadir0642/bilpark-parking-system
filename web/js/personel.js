@@ -31,7 +31,7 @@
     function zoneLabel(z) { return z.zoneName || `${streetNames[z.street] || z.street || ''} ${z.zoneNumber || ''}`.trim(); }
     function zoneOptions(selected) {
         return '<option value="">Saha seçin</option>' + zones.map(z =>
-            `<option value="${z.id}"${String(z.id) === String(selected) ? ' selected' : ''}>${escapeHtml(zoneLabel(z))}</option>`).join('');
+            `<option value="${escapeHtml(z.id)}"${String(z.id) === String(selected) ? ' selected' : ''}>${escapeHtml(zoneLabel(z))}</option>`).join('');
     }
     function thisMonth() { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; }
 
@@ -172,13 +172,13 @@
         if (u.role === 'DEVELOPER') return '<span class="muted">Değiştirilemez</span>';
         const self = isSelf(u);
         const btn = (act, icon, label, extra) =>
-            `<button type="button" class="btn btn-icon btn-secondary" data-act="${act}" data-id="${u.id}" aria-label="${label}" title="${(extra && extra.title) || label}" data-write${extra && extra.disabled ? ' disabled' : ''}><i class="fa-solid ${icon}" aria-hidden="true"></i></button>`;
+            `<button type="button" class="btn btn-icon btn-secondary" data-act="${act}" data-id="${escapeHtml(u.id)}" aria-label="${label}" title="${(extra && extra.title) || label}" data-write${extra && extra.disabled ? ' disabled' : ''}><i class="fa-solid ${icon}" aria-hidden="true"></i></button>`;
         let h = btn('edit', 'fa-pen', 'Düzenle');
         if (u.role === 'OFFICER') h += btn('zone', 'fa-location-dot', 'Saha ata');
         if (u.role === 'OFFICER') h += btn('reset', 'fa-key', 'Şifre sıfırla');
         else h += `<button type="button" class="btn btn-icon btn-secondary" disabled aria-label="Şifre sıfırla" title="Yönetici şifreleri geliştirici tarafından sıfırlanır"><i class="fa-solid fa-key" aria-hidden="true"></i></button>`;
         h += u.active
-            ? `<button type="button" class="btn btn-icon btn-danger-outline" data-act="deactivate" data-id="${u.id}" aria-label="Pasife al" title="${self ? 'Kendi hesabınızı pasife alamazsınız' : 'Pasife al'}" data-write${self ? ' disabled' : ''}><i class="fa-solid fa-user-slash" aria-hidden="true"></i></button>`
+            ? `<button type="button" class="btn btn-icon btn-danger-outline" data-act="deactivate" data-id="${escapeHtml(u.id)}" aria-label="Pasife al" title="${self ? 'Kendi hesabınızı pasife alamazsınız' : 'Pasife al'}" data-write${self ? ' disabled' : ''}><i class="fa-solid fa-user-slash" aria-hidden="true"></i></button>`
             : btn('activate', 'fa-user-check', 'Aktifleştir');
         return `<div class="row-actions">${h}</div>`;
     }

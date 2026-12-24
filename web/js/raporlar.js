@@ -263,14 +263,14 @@
             body.innerHTML = list.map(r => `<tr>
                 <td><b>${escapeHtml(r.fullName || r.username || '-')}</b><div class="muted" style="font-size:13px;">${escapeHtml(r.username || '')}</div></td>
                 <td>${escapeHtml(r.zoneName || '-')}</td>
-                <td class="right num">${r.workDays ?? 0}</td>
+                <td class="right num">${escapeHtml(r.workDays ?? 0)}</td>
                 <td class="right num">${num1(r.hours)}</td>
                 <td class="right num">${pct(r.onTimeRate)}</td>
-                <td class="right num">${r.transactions ?? 0}</td>
+                <td class="right num">${escapeHtml(r.transactions ?? 0)}</td>
                 <td class="right num">${num1(r.throughput)}</td>
                 <td class="right num">${money(r.collectionTotal)}</td>
-                <td class="right num">${r.runawayCount ?? 0} <span class="muted">(${pct(r.runawayRate)})</span></td>
-                <td class="right num">${r.cancelCount ?? 0}</td>
+                <td class="right num">${escapeHtml(r.runawayCount ?? 0)} <span class="muted">(${pct(r.runawayRate)})</span></td>
+                <td class="right num">${escapeHtml(r.cancelCount ?? 0)}</td>
                 <td class="right num"><b style="font-size:20px;">${Math.round(Number(r.score) || 0)}</b></td>
                 <td>${ratingBadge(r.score)}</td>
             </tr>`).join('') || '<tr><td colspan="12" class="table-empty">Bu ay için personel verisi yok.</td></tr>';
@@ -307,17 +307,17 @@
                 ${kpi('Diğer', money(d.otherRevenue))}
             </div>
             <dl class="tar-grid" style="margin-top:12px;">
-                <div class="tar-item"><dt>Abonelikle çıkış</dt><dd>${d.subscriptionExitCount ?? 0} araç</dd></div>
-                <div class="tar-item"><dt>İptal edilen kayıt</dt><dd>${d.cancelledCount ?? 0} kayıt · ${money(d.cancelledFees)}</dd></div>
-                <div class="tar-item"><dt>Ödenmemiş kaçak</dt><dd>${d.unpaidRunawayCount ?? 0} araç · ${money(d.unpaidRunawayDebt)}</dd></div>
+                <div class="tar-item"><dt>Abonelikle çıkış</dt><dd>${escapeHtml(d.subscriptionExitCount ?? 0)} araç</dd></div>
+                <div class="tar-item"><dt>İptal edilen kayıt</dt><dd>${escapeHtml(d.cancelledCount ?? 0)} kayıt · ${money(d.cancelledFees)}</dd></div>
+                <div class="tar-item"><dt>Ödenmemiş kaçak</dt><dd>${escapeHtml(d.unpaidRunawayCount ?? 0)} araç · ${money(d.unpaidRunawayDebt)}</dd></div>
             </dl>
             ${byType.length ? `<div class="sub-h" style="margin-top:12px;">Araç tipine göre</div>
             <div class="table-wrap"><table class="table"><thead><tr><th>Tip</th><th class="right">İşlem</th><th class="right">Ciro</th></tr></thead>
-            <tbody>${byType.map(t => `<tr><td>${escapeHtml(t.displayName || (typeof vehicleLabel === 'function' ? vehicleLabel(t.code) : t.code))}</td><td class="right num">${t.transactions ?? 0}</td>
+            <tbody>${byType.map(t => `<tr><td>${escapeHtml(t.displayName || (typeof vehicleLabel === 'function' ? vehicleLabel(t.code) : t.code))}</td><td class="right num">${escapeHtml(t.transactions ?? 0)}</td>
                 <td class="right num">${money(t.income)}</td></tr>`).join('')}</tbody></table></div>` : ''}
             ${months.length ? `<div class="sub-h" style="margin-top:12px;">Kira payı ayrıntısı</div>
             <div class="table-wrap"><table class="table"><thead><tr><th>Ay</th><th class="right">Gün</th><th class="right">Aylık pay</th><th class="right">Dönem payı</th></tr></thead>
-            <tbody>${months.map(m => `<tr><td>${escapeHtml(m.month)}</td><td class="right num">${m.overlapDays ?? 0}</td>
+            <tbody>${months.map(m => `<tr><td>${escapeHtml(m.month)}</td><td class="right num">${escapeHtml(m.overlapDays ?? 0)}</td>
                 <td class="right num">${money(m.monthlyShare)}</td><td class="right num">${money(m.share)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
             // Negatif net için danger rengi: tema sınıfı yoksa satır içi yedek
             if (net < 0) { const v = out.querySelectorAll('.kpi-value')[2]; if (v) v.style.color = 'var(--danger)'; }
@@ -375,7 +375,7 @@
         try {
             const d = await apiJson('GET', '/api/admin/settings/rent');
             const years = (d && d.years) || [];
-            $('rpRentBody').innerHTML = years.map(y => `<tr><td><b>${y.year}</b></td>
+            $('rpRentBody').innerHTML = years.map(y => `<tr><td><b>${escapeHtml(y.year)}</b></td>
                 <td class="right num">${money(y.annualRent)}</td><td class="right num">${money(y.monthlyShare)}</td></tr>`).join('')
                 || '<tr><td colspan="3" class="table-empty">Henüz kira bedeli girilmemiş.</td></tr>';
         } catch (e) {

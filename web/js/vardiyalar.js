@@ -57,9 +57,9 @@
             const zSel = $('shZone'), uSel = $('shUser');
             const zv = zSel.value, uv = uSel.value;
             zSel.innerHTML = '<option value="">Tüm sahalar</option>' + (zones || []).map(z =>
-                `<option value="${z.id}">${escapeHtml(z.zoneName || ((streetNames[z.street] || z.street) + ' ' + z.zoneNumber))}</option>`).join('');
+                `<option value="${escapeHtml(z.id)}">${escapeHtml(z.zoneName || ((streetNames[z.street] || z.street) + ' ' + z.zoneNumber))}</option>`).join('');
             uSel.innerHTML = '<option value="">Tüm personel</option>' + (users || []).filter(u => u.role === 'OFFICER').map(u =>
-                `<option value="${u.id}">${escapeHtml((u.fullName || u.username) + ' (' + u.username + ')')}</option>`).join('');
+                `<option value="${escapeHtml(u.id)}">${escapeHtml((u.fullName || u.username) + ' (' + u.username + ')')}</option>`).join('');
             zSel.value = zv; uSel.value = uv;
             usersLoaded = true;
         } catch (e) {
