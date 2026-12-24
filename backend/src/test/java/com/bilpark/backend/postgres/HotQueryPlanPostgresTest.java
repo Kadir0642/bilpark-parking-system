@@ -116,7 +116,7 @@ class HotQueryPlanPostgresTest {
                                    (3 + random() * 200)::int AS dur, random() AS r, random() AS r2,
                                    lpad((1 + (random() * 80)::int)::text, 2, '0') || chr(65 + (random() * 25)::int)
                                        || chr(65 + (random() * 25)::int) || (100 + (random() * 899)::int) AS plate,
-                                   (SELECT min(id) FROM users WHERE username LIKE 'plan%') + (random() * 11)::int AS uid
+                                   (SELECT min(id) FROM users WHERE username LIKE 'plan%%') + (random() * 11)::int AS uid
                               FROM zones z, generate_series(0, %d) d, generate_series(1, %d) n) x
                      ORDER BY t + dur * interval '1 minute'
                     """.formatted(DAYS - 1, PER_ZONE_AND_DAY));
