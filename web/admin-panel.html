@@ -214,13 +214,13 @@
                 <span class="live-wrap"><span class="status-pill status-online live-pill"></span><button type="button" class="btn btn-secondary btn-icon btn-refresh" aria-label="Yenile" title="Verileri yenile" onclick="manualRefresh()"><i class="fa-solid fa-rotate" aria-hidden="true"></i></button></span>
             </div>
             <div class="grid grid-kpi" style="margin-top:16px;">
-                <div class="card kpi"><div class="kpi-label">Sahadaki araç</div><div class="kpi-value" id="kpiSpots">0</div><div class="kpi-note" id="kpiSpotsNote">-</div></div>
-                <div class="card kpi"><div class="kpi-label">Bugünkü ciro</div><div class="kpi-value" id="kpiDaily">₺0,00</div></div>
-                <div class="card kpi"><div class="kpi-label">Haftalık ciro</div><div class="kpi-value" id="kpiWeekly">₺0,00</div></div>
-                <div class="card kpi"><div class="kpi-label">Aylık ciro</div><div class="kpi-value" id="kpiMonthly">₺0,00</div></div>
-                <div class="card kpi"><div class="kpi-label">Yıllık ciro</div><div class="kpi-value" id="kpiYearly">₺0,00</div></div>
+                <div class="card kpi"><div class="kpi-label">Sahadaki araç</div><div class="kpi-value" id="kpiSpots">—</div><div class="kpi-note" id="kpiSpotsNote">-</div></div>
+                <div class="card kpi"><div class="kpi-label">Bugünkü ciro</div><div class="kpi-value" id="kpiDaily">—</div></div>
+                <div class="card kpi"><div class="kpi-label">Haftalık ciro</div><div class="kpi-value" id="kpiWeekly">—</div></div>
+                <div class="card kpi"><div class="kpi-label">Aylık ciro</div><div class="kpi-value" id="kpiMonthly">—</div></div>
+                <div class="card kpi"><div class="kpi-label">Yıllık ciro</div><div class="kpi-value" id="kpiYearly">—</div></div>
                 <div class="card kpi kpi-danger"><div class="kpi-label">Açık kaçak borcu</div><div class="kpi-value" id="kpiDebt">—</div><div class="kpi-note" id="kpiDebtNote">&nbsp;</div></div>
-                <div class="card kpi"><div class="kpi-label">Aktif personel</div><div class="kpi-value" id="kpiStaff">0</div><div class="kpi-note">açık vardiyada</div></div>
+                <div class="card kpi"><div class="kpi-label">Aktif personel</div><div class="kpi-value" id="kpiStaff">—</div><div class="kpi-note">açık vardiyada</div></div>
             </div>
             <div class="grid grid-2" style="margin-top:16px;">
                 <div class="card">
@@ -1129,7 +1129,7 @@
             html = `${warn}Bağlantı yok · son veri ${t}`;
         } else if (stale) {
             cls = 'status-danger';
-            html = `${warn}Veri güncellenemedi · son ${t}`;
+            html = `${warn}Veri güncellenemedi${lastGoodTime ? ' · son ' + t : ''}`;
         } else if (live.state === 'online') {
             cls = 'status-online';
             html = `<span class="live-dot"></span>Canlı · ${t}`;

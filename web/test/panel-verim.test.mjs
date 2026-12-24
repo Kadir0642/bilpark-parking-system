@@ -240,7 +240,9 @@ test('yüklenemeyen veri "yok" ya da ₺0 diye gösterilmez', async () => {
   const fail = { status: 500 };
   const page = await fake.open('', { state: { open: null, fail: {
     '/api/parking/spots': fail, '/api/parking/bi/shifts': fail, '/api/parking/bi/last-records': fail,
+    '/api/parking/bi/income-summary': fail,
   } } });
+  for (const id of ['#kpiDaily', '#kpiSpots', '#kpiStaff']) assert.equal(await text(page, id), '—', id);
   assert.equal(await text(page, '#kpiDebt'), '—', 'eski sunucuda borç kayıtlar gelmeden yazılmaz');
   assert.equal(await text(page, '#zoneBars'), '');
   assert.equal(await text(page, '#miniShiftBody'), '');
