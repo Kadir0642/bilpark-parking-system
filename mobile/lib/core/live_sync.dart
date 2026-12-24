@@ -1,6 +1,6 @@
-// Anlık senkron istemcisi (SSE). 6 sn'lik yoklamanın yerini alır. Sözleşme: docs/api-asama3.md §5.
-// Akış: GET /sync (baz sürüm) -> reload -> GET /events?since=<sürüm>. Kopunca üstel beklemeyle
-// GET /sync?since= ile eksikler alınır, akış tekrar açılır.
+// Anlık senkron istemcisi (SSE). Sözleşme: docs/api-canli-senkron.md (bağlanma ve kare biçimi: api-asama3.md §5).
+// Akış: GET /sync (baz sürüm) -> reload -> GET /events?since=<sürüm>. Kopunca üstel beklemeyle akış yeniden açılır;
+// eksik olayları akışın kendisi since'ten oynatır, ayrıca /sync gerekmez.
 
 import 'dart:async';
 import 'dart:convert';
@@ -11,41 +11,19 @@ import 'api_client.dart';
 import 'app_info.dart';
 import 'backoff.dart';
 import 'constants.dart';
+import 'sync_event.dart';
+
+export 'sync_event.dart' show SyncEvent, SyncCursor;
 
 enum LiveStatus { connecting, online, reconnecting, offline }
 
-/// Sunucudan gelen tek olay (zarf). Hepsi ayrıştırılmış JSON'dan üretilir.
-class SyncEvent {
-  final int version;
-  final String type;
-  final String? scope;
-  final int? zoneId;
-  final String? street;
-  final int? targetUserId;
-  final DateTime? at;
-  final Map<String, dynamic> payload;
+/// Ekran verisinin baştan yüklenmesi gereken anlar.
+enum SyncReload {
+  /// Oturumun başlangıç sürümü alındı.
+  baseline,
 
-  const SyncEvent({
-    required this.version,
-    required this.type,
-    this.scope,
-    this.zoneId,
-    this.street,
-    this.targetUserId,
-    this.at,
-    this.payload = const {},
-  });
-
-  factory SyncEvent.fromJson(Map<String, dynamic> j) => SyncEvent(
-        version: (j['version'] as num?)?.toInt() ?? 0,
-        type: (j['type'] as String?) ?? '',
-        scope: j['scope'] as String?,
-        zoneId: (j['zoneId'] as num?)?.toInt(),
-        street: j['street'] as String?,
-        targetUserId: (j['targetUserId'] as num?)?.toInt(),
-        at: j['at'] is String ? DateTime.tryParse(j['at'] as String) : null,
-        payload: j['payload'] is Map ? Map<String, dynamic>.from(j['payload'] as Map) : const {},
-      );
+  /// Arada kaçan olaylar oynatılamıyor.
+  reset,
 }
 
 class _Unauthorized implements Exception {}
@@ -91,7 +69,11 @@ class LiveSync {
   /// /sync ağ hatası aldı (yanıt değil): havuzdaki bağlantılar ölmüş olabilir.
   final void Function()? _onRequestError;
 
+  /// Akış imleci (`C`). Araç listesi deposu aynı nesneyi kullanır.
+  final SyncCursor cursor;
+
   LiveSync({
+    SyncCursor? cursor,
     required this.apiBase,
     required this.token,
     this.deviceId,
@@ -103,7 +85,8 @@ class LiveSync {
     this.offlineAfterFailures = 3,
     this.heartbeatCatchUpMinInterval = const Duration(seconds: 90),
     this.verifyUnauthorized,
-  })  : _clientFactory = clientFactory ?? http.Client.new,
+  })  : cursor = cursor ?? SyncCursor(),
+        _clientFactory = clientFactory ?? http.Client.new,
         _backoff = backoff ?? _defaultBackoff;
 
   DateTime? _lastHeartbeatCatchUp;
@@ -121,22 +104,24 @@ class LiveSync {
   void Function()? onDeactivated;
 
   final StreamController<SyncEvent> _events = StreamController<SyncEvent>.broadcast();
-  final StreamController<void> _reloads = StreamController<void>.broadcast();
+  final StreamController<SyncReload> _reloads = StreamController<SyncReload>.broadcast();
 
   Stream<SyncEvent> get events => _events.stream;
 
   /// Ekranların verisini baştan yüklemesi gereken anlar.
-  Stream<void> get reloads => _reloads.stream;
+  Stream<SyncReload> get reloads => _reloads.stream;
 
-  int? _version;
-  int? get version => _version;
+  int? get version => cursor.value;
 
   int? _zoneId;
   int _gen = 0;
   bool _running = false;
   bool _disposed = false;
   int _failures = 0;
-  bool _catching = false;
+  bool _paused = false;
+  Object? _catching; // süren eksik tamamlamanın kimliği; yoksa null
+  final List<SyncEvent> _held = []; // /sync uçuştayken akıştan gelen olaylar
+  int _epoch = 0; // başlangıç ve RESET'te artar; öncesinde atılmış /sync yanıtı kullanılmaz
   final Set<http.Client> _clients = {};
   Timer? _sleepTimer;
   Completer<void>? _sleepC;
@@ -148,20 +133,40 @@ class LiveSync {
     if (_disposed) return;
     _halt();
     _zoneId = zoneId;
-    _version = null;
+    cursor.reset(null);
     _failures = 0;
     _running = true;
+    _paused = false;
     status.value = LiveStatus.connecting;
     final gen = ++_gen;
     unawaited(_loop(gen));
   }
 
   Future<void> stop() async {
+    _paused = false;
     _halt();
     if (!_disposed) status.value = LiveStatus.offline;
   }
 
-  /// Uygulama öne gelince vb.: geri çekilme beklemesini atla.
+  /// Uygulama uzun süredir arka planda: bağlantı ve zamanlayıcılar kapanır, imleç korunur.
+  void pause() {
+    if (_disposed || !_running) return;
+    _halt();
+    _paused = true;
+    status.value = LiveStatus.reconnecting;
+  }
+
+  /// Uygulama öne geldi: duraklatıldıysa kaldığı sürümden (`since`) sürer, değilse geri çekilme beklemesi atlanır.
+  void resume() {
+    if (_disposed) return;
+    if (!_paused) return reconnectNow();
+    _paused = false;
+    _failures = 0;
+    _running = true;
+    unawaited(_loop(++_gen));
+  }
+
+  /// Geri çekilme beklemesini atla.
   void reconnectNow() {
     final c = _sleepC;
     if (c != null && !c.isCompleted) c.complete();
@@ -188,6 +193,8 @@ class LiveSync {
     final c = _sleepC;
     if (c != null && !c.isCompleted) c.complete();
     _sleepC = null;
+    _catching = null;
+    _held.clear();
     for (final cl in _clients.toList()) {
       cl.close();
     }
@@ -287,13 +294,11 @@ class LiveSync {
   Future<void> _loop(int gen) async {
     try {
       // 1) Baz sürüm
-      while (_alive(gen) && _version == null) {
+      while (_alive(gen) && cursor.value == null) {
         try {
           final r = await _getSync(null);
           if (!_alive(gen)) return;
-          _version = (r['version'] as num?)?.toInt() ?? 0;
-          _touch();
-          if (!_reloads.isClosed) _reloads.add(null);
+          _restartFrom((r['version'] as num?)?.toInt() ?? 0, SyncReload.baseline);
         } on _Unauthorized {
           if (await _confirmUnauthorized(gen)) return;
           _fail();
@@ -305,25 +310,8 @@ class LiveSync {
         }
       }
 
-      // 2) Akış + yeniden bağlanma
-      var needCatchUp = false;
+      // 2) Akış + yeniden bağlanma (since = imleç)
       while (_alive(gen)) {
-        if (needCatchUp) {
-          await _sleep(gen, _nextDelay());
-          if (!_alive(gen)) return;
-          try {
-            await _catchUp(gen);
-          } on _Unauthorized {
-            if (await _confirmUnauthorized(gen)) return;
-            _fail();
-            continue;
-          } catch (e) {
-            if (!_alive(gen)) return;
-            _fail(e);
-            continue;
-          }
-          if (!_alive(gen)) return;
-        }
         try {
           await _stream(gen);
           if (!_alive(gen)) return;
@@ -335,7 +323,7 @@ class LiveSync {
           if (!_alive(gen)) return;
           _fail(e);
         }
-        needCatchUp = true;
+        await _sleep(gen, _nextDelay());
       }
     } catch (_) {
       // Beklenmeyen hata döngüyü sessizce bitirir; kullanıcı yeniden start() çağırabilir.
@@ -364,21 +352,27 @@ class LiveSync {
     }
   }
 
-  /// Kopma sonrası (veya HEARTBEAT'te geride kalınca) eksik olayları alır.
+  /// Başlangıç ya da RESET: imleç [version] olur (küçülebilir), ekran verisi baştan istenir.
+  void _restartFrom(int version, SyncReload why) {
+    _epoch++;
+    _held.clear();
+    cursor.reset(version);
+    _touch();
+    if (!_reloads.isClosed) _reloads.add(why);
+  }
+
+  /// HEARTBEAT ilerideyse kaçan olayları alır. Yanıt gelene kadar akıştan gelen yeni olaylar bekletilir: önce onlar
+  /// işlenseydi imleç ilerler, yanıttaki daha eski (kaçmış) olay "yinelenen" sanılıp atılırdı.
   Future<void> _catchUp(int gen) async {
-    if (_catching) return;
-    _catching = true;
+    if (_catching != null) return;
+    final me = _catching = Object();
     try {
       while (_alive(gen)) {
-        final r = await _getSync(_version);
-        if (!_alive(gen)) return;
+        final epoch = _epoch;
+        final r = await _getSync(cursor.value);
+        if (!_alive(gen) || epoch != _epoch) return;
         final v = (r['version'] as num?)?.toInt();
-        if (r['resetRequired'] == true) {
-          if (v != null) _version = v;
-          _touch();
-          if (!_reloads.isClosed) _reloads.add(null);
-          return;
-        }
+        if (r['resetRequired'] == true) return _restartFrom(v ?? cursor.value ?? 0, SyncReload.reset);
         final evs = r['events'];
         var got = 0;
         if (evs is List) {
@@ -390,12 +384,17 @@ class LiveSync {
           }
         }
         if (r['hasMore'] == true && got > 0) continue;
-        if (v != null && (_version == null || v > _version!)) _version = v;
+        if (v != null && _held.isEmpty) cursor.raiseTo(v);
         _touch();
         return;
       }
     } finally {
-      _catching = false;
+      if (identical(_catching, me)) {
+        _catching = null;
+        final held = List.of(_held);
+        _held.clear();
+        held.forEach(_deliver);
+      }
     }
   }
 
@@ -405,9 +404,7 @@ class LiveSync {
 
   /// Olayı sürüm sırasıyla yayınlar; eski/yinelenen sürümler atılır.
   void _deliver(SyncEvent e) {
-    final cur = _version ?? 0;
-    if (e.version <= cur) return;
-    _version = e.version;
+    if (!cursor.advance(e.version)) return;
     _touch();
     final zoneFilter = _zoneId;
     final dropped = e.scope == 'ZONE' && zoneFilter != null && e.zoneId != zoneFilter;
@@ -426,7 +423,7 @@ class LiveSync {
     Timer? watchdog;
     final done = Completer<void>();
     try {
-      final uri = Uri.parse('$apiBase/events').replace(queryParameters: {'since': '${_version ?? 0}'});
+      final uri = Uri.parse('$apiBase/events').replace(queryParameters: {'since': '${cursor.value ?? 0}'});
       final req = http.Request('GET', uri)..headers.addAll(await _headers(stream: true));
       final resp = await client.send(req).timeout(heartbeatTimeout);
       if (!_alive(gen)) return;
@@ -512,7 +509,7 @@ class LiveSync {
         final last = _lastHeartbeatCatchUp;
         final now = DateTime.now();
         if (v != null &&
-            v > (_version ?? 0) &&
+            v > (cursor.value ?? 0) &&
             (last == null || now.difference(last) >= heartbeatCatchUpMinInterval)) {
           _lastHeartbeatCatchUp = now;
           unawaited(_catchUp(gen).catchError((Object e) async {
@@ -521,15 +518,13 @@ class LiveSync {
         }
         break;
       case 'RESET':
-        final v = (j['version'] as num?)?.toInt();
-        if (v != null) _version = v;
-        _touch();
-        if (!_reloads.isClosed) _reloads.add(null);
+        _restartFrom((j['version'] as num?)?.toInt() ?? cursor.value ?? 0, SyncReload.reset);
         break;
       default:
         if (j.isEmpty) return;
         j.putIfAbsent('type', () => name);
-        _deliver(SyncEvent.fromJson(j));
+        final e = SyncEvent.fromJson(j);
+        _catching != null ? _held.add(e) : _deliver(e);
     }
   }
 }

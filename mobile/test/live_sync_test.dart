@@ -31,6 +31,7 @@ class FakeServer {
   final syncStatus = <int>[];
   final eventSessions = <Future<http.StreamedResponse> Function()>[];
   final controllers = <StreamController<List<int>>>[];
+  Completer<void>? syncHold; // doluysa /sync yanıtı bekletilir
 
   List<http.BaseRequest> get eventReqs => requests.where((r) => r.url.path.endsWith('/events')).toList();
   List<http.BaseRequest> get syncReqs => requests.where((r) => r.url.path.endsWith('/sync')).toList();
@@ -54,6 +55,7 @@ class FakeServer {
         }
         final status = syncStatus.isEmpty ? 200 : syncStatus.removeAt(0);
         final body = syncResponses.isEmpty ? syncBody(10) : syncResponses.removeAt(0);
+        await syncHold?.future;
         return http.StreamedResponse(Stream.value(utf8.encode(jsonEncode(body))), status);
       });
 }
@@ -175,13 +177,9 @@ void main() {
     expect(got.map((e) => e.version), [11, 12]);
   });
 
-  test('akış kopar: reconnecting, artan bekleme, /sync?since ile eksikler sırayla gelir, akış yeni since ile açılır', () async {
+  test('akış kopar: reconnecting, artan bekleme, akış son sürümden (since) açılır; eksikler akıştan gelir, /sync istenmez', () async {
     sync = make();
     final c1 = server.openSession();
-    server.syncResponses
-      ..add(syncBody(10)) // baz
-      ..add(syncBody(15, events: [ev(13, 'VEHICLE_ENTERED'), ev(14, 'VEHICLE_EXITED')])) // 1. kopma sonrası
-      ..add(syncBody(15)); // 2. deneme
     server.failSession(503); // ilk yeniden bağlanma başarısız
     final c3 = server.openSession();
 
@@ -197,14 +195,17 @@ void main() {
     unawaited(c1.close()); // kopma
     await waitFor(() => server.eventReqs.length == 3);
     send(c3, frame('HELLO', {'version': 15}));
-    await waitFor(() => sync.status.value == LiveStatus.online);
+    send(c3, frame('VEHICLE_ENTERED', ev(13, 'VEHICLE_ENTERED'))); // kopukken olanlar akıştan oynatılır
+    send(c3, frame('VEHICLE_EXITED', ev(14, 'VEHICLE_EXITED')));
+    await waitFor(() => got.length == 3);
+    expect(sync.status.value, LiveStatus.online);
 
     expect(statuses, contains(LiveStatus.reconnecting));
     expect(backoffAttempts, [1, 2]); // artan bekleme
     expect(got.map((e) => e.version), [11, 13, 14]);
-    expect(server.syncReqs.map((r) => r.url.queryParameters['since']), [null, '11', '15']);
-    expect(server.eventReqs.map((r) => r.url.queryParameters['since']), ['10', '15', '15']);
-    expect(sync.version, 15);
+    expect(server.syncReqs.map((r) => r.url.queryParameters['since']), [null]); // yalnızca baz
+    expect(server.eventReqs.map((r) => r.url.queryParameters['since']), ['10', '11', '11']);
+    expect(sync.version, 14); // HELLO'nun genel sürümü imleç yapılmaz
   });
 
   test('hasMore true iken /sync döngüsü son olayın sürümüyle devam eder', () async {
@@ -214,15 +215,13 @@ void main() {
       ..add(syncBody(10))
       ..add(syncBody(30, events: [ev(11, 'VEHICLE_ENTERED'), ev(12, 'VEHICLE_ENTERED')], hasMore: true))
       ..add(syncBody(30, events: [ev(13, 'VEHICLE_EXITED')]));
-    server.openSession();
     await sync.start();
     await waitFor(() => server.eventReqs.isNotEmpty);
     send(c1, frame('HELLO', {'version': 10}));
-    unawaited(c1.close());
-    await waitFor(() => server.eventReqs.length == 2);
+    send(c1, frame('HEARTBEAT', {'version': 30}));
+    await waitFor(() => got.length == 3 && sync.version == 30);
     expect(got.map((e) => e.version), [11, 12, 13]);
     expect(server.syncReqs.map((r) => r.url.queryParameters['since']), [null, '10', '12']);
-    expect(server.eventReqs.last.url.queryParameters['since'], '30');
   });
 
   test('sessizlik (HEARTBEAT dahil kare yok) bağlantıyı ölü sayıp yeniden bağlanır', () async {
@@ -234,7 +233,7 @@ void main() {
     send(c1, frame('HELLO', {'version': 10}));
     await waitFor(() => sync.status.value == LiveStatus.online);
     await waitFor(() => server.eventReqs.length == 2);
-    expect(server.syncReqs.length, 2); // baz + catch-up
+    expect(server.syncReqs.length, 1); // yalnızca baz; akış since ile sürer
   });
 
   test('HEARTBEAT karesi bağlantıyı canlı tutar; geride kalınca catch-up çalışır', () async {
@@ -266,11 +265,76 @@ void main() {
     await waitFor(() => server.eventReqs.isNotEmpty);
     expect(reloads, 1);
     send(c1, frame('HELLO', {'version': 10}));
+    send(c1, frame('HEARTBEAT', {'version': 99}));
+    await waitFor(() => reloads == 2);
+    expect(sync.version, 99);
     unawaited(c1.close());
     await waitFor(() => server.eventReqs.length == 2);
-    expect(reloads, 2);
-    expect(sync.version, 99);
     expect(server.eventReqs.last.url.queryParameters['since'], '99');
+  });
+
+  test('/sync uçuştayken akıştan gelen yeni olay, yanıttaki daha eski (kaçmış) olayı düşürmez', () async {
+    sync = make();
+    final c1 = server.openSession();
+    server.syncResponses
+      ..add(syncBody(10))
+      ..add(syncBody(13, events: [ev(12, 'VEHICLE_ENTERED'), ev(13, 'VEHICLE_EXITED')]));
+    await sync.start();
+    await waitFor(() => server.eventReqs.isNotEmpty);
+    send(c1, frame('HELLO', {'version': 10}));
+    server.syncHold = Completer();
+    send(c1, frame('HEARTBEAT', {'version': 12}));
+    await waitFor(() => server.syncReqs.length == 2);
+    send(c1, frame('VEHICLE_EXITED', ev(13, 'VEHICLE_EXITED')));
+    send(c1, frame('VEHICLE_ENTERED', ev(14, 'VEHICLE_ENTERED')));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(got, isEmpty);
+    server.syncHold!.complete();
+    await waitFor(() => got.length == 3);
+    expect(got.map((e) => e.version), [12, 13, 14]);
+  });
+
+  test('RESET, daha önce atılmış /sync yanıtını geçersiz kılar (imleç geri büyümez)', () async {
+    sync = make();
+    final c1 = server.openSession();
+    server.syncResponses
+      ..add(syncBody(5000))
+      ..add(syncBody(5001, events: [ev(5001, 'VEHICLE_ENTERED')]));
+    await sync.start();
+    await waitFor(() => server.eventReqs.isNotEmpty);
+    server.syncHold = Completer();
+    send(c1, frame('HEARTBEAT', {'version': 5001}));
+    await waitFor(() => server.syncReqs.length == 2);
+    send(c1, frame('RESET', {'version': 40})); // veritabanı geri alındı
+    await waitFor(() => reloads == 2);
+    server.syncHold!.complete();
+    send(c1, frame('VEHICLE_ENTERED', ev(41, 'VEHICLE_ENTERED')));
+    await waitFor(() => got.isNotEmpty);
+    expect(got.map((e) => e.version), [41]);
+    expect(sync.version, 41);
+  });
+
+  test('pause bağlantıyı kapatır; resume baştan yüklemeden son sürümden sürer', () async {
+    sync = make();
+    final c1 = server.openSession();
+    final c2 = server.openSession();
+    await sync.start();
+    await waitFor(() => server.eventReqs.isNotEmpty);
+    send(c1, frame('HELLO', {'version': 10}));
+    send(c1, frame('VEHICLE_ENTERED', ev(11, 'VEHICLE_ENTERED')));
+    await waitFor(() => got.length == 1);
+    sync.pause();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(server.requests.length, 2); // arka planda hiçbir istek yok
+    sync.resume();
+    await waitFor(() => server.eventReqs.length == 2);
+    expect(server.eventReqs.last.url.queryParameters['since'], '11');
+    send(c2, frame('HELLO', {'version': 12}));
+    send(c2, frame('VEHICLE_EXITED', ev(12, 'VEHICLE_EXITED')));
+    await waitFor(() => got.length == 2);
+    expect(server.syncReqs.length, 1);
+    expect(reloads, 1);
+    expect(sync.status.value, LiveStatus.online);
   });
 
   test('RESET karesi reload yayınlar', () async {

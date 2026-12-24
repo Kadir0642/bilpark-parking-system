@@ -46,9 +46,23 @@ class RefreshCoalescer {
   bool get pending => _dirty;
 
   /// Yenileme gerekti. Çok kez çağrılabilir, sonuç en çok pencere başına bir çalıştırmadır.
-  void request() {
+  /// [now]: boştaysa [lead] beklenmez (ilk yükleme).
+  void request({bool now = false}) {
     if (_disposed) return;
     _dirty = true;
+    if (now && !_running && _cooldown == null) {
+      _leadTimer?.cancel();
+      _leadTimer = Timer(Duration.zero, _fire);
+    } else {
+      resume();
+    }
+  }
+
+  /// Bağlantı döndü: başarısız denemeden sonra bekleyen istek varsa beklemenin sonu beklenmez.
+  void retryNow() {
+    if (_disposed || !_dirty || _running) return;
+    _cooldown?.cancel();
+    _cooldown = null;
     resume();
   }
 
