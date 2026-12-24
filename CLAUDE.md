@@ -2,7 +2,7 @@
 
 Bu dosya, repoda çalışan her yapay zeka agent'ının tek kaynağıdır (Claude Code okur; diğer agent'lar için bkz. AGENTS.md). Yöntem (orkestrasyon) agent'ın skill'indedir; bu dosya yalnızca BilPark'a özgü bilgiyi taşır. Kısa tutulur.
 
-**Durum (26 Kasım 2026):** canlıda; main `0b017c8`; Flyway canlıda V9, main'de V11.
+**Durum (24 Aralık 2026):** canlıda; main `7a7f38d`; Flyway canlıda (28 Kasım'dan beri) ve main'de V11. Telefonlardaki saha uygulaması: 1.0.1+10.
 
 ## 1. Ürün ve parçalar
 Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, vardiya, abonelik, borç sorgusu).
@@ -15,10 +15,10 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 ## 2. Komutlar
 - Backend test: `cd backend && ./mvnw -B test` (Docker varsa Testcontainers testleri de koşar, yoksa atlanır; atlananı "geçti" sayma).
 - Saat dilimi: `TurkeyTimeZoneExtension` her test sınıfından önce JVM'i Europe/Istanbul yapar (üretimle aynı); makine UTC olsa bile testler İstanbul'da koşar. Gerçek UTC koşusu için eklentiyi kapat: `./mvnw -B test -DargLine="-Duser.timezone=UTC -Djunit.jupiter.extensions.autodetection.enabled=false"`. Toplam test sayısını ayrıca raporla ("çıkış 0" yetmez).
-- Flutter: `cd mobile && flutter pub get && flutter analyze && flutter test`. CI yalnızca `flutter analyze` koşar.
+- Flutter: `cd mobile && flutter pub get && flutter analyze && flutter test`. CI ikisini de koşar; `integration_test/` cihaz ister, CI'da yoktur.
 - İmzalı release APK: `BILPARK_KEY_PROPERTIES` ortam değişkeni anahtar özellik dosyasını gösterir, ardından `flutter build apk --release`. Ayrıntı `docs/android-imzalama.md`. Anahtar ve özellik dosyası ASLA commit'lenmez, çıktıda/raporda yazılmaz. Telefona kurarken eski uygulamanın ÜZERİNE güncelle (silip kurma yeni cihaz kimliği üretir).
 - Web paneli yerelde: `python -m http.server 5500 -d web`, sonra `admin-panel.html?api=http://localhost:8080`. Tam yığın: `docs/yerel-demo.md`.
-- CI: `maven.yml` (`mvn -B package`, JDK 21) ve `flutter.yml` (analyze). İkisi de yeşil olmadan birleştirme istenmez.
+- CI: `maven.yml` (`mvn -B package`, JDK 21), `flutter.yml` (analyze + test) ve `web.yml` (web testleri; yalnız `web/` değişince koşar). Koşanların hepsi yeşil olmadan birleştirme istenmez.
 
 ## 3. Çalışma kuralları
 - Orkestrasyon skill'i kullanılır: orkestratör planlar, alt agent'lar iş yapar.
@@ -31,6 +31,7 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 - Erken birleştirilmiş bir PR'ın düzeltmesi, güncel `main`'den açılan yeni dalda ve yeni PR'da yapılır.
 - Push'tan önce `git fetch origin` ve `origin/main`'i dala birleştir. Commit'ler sık atılır.
 - Commit mesajı Türkçe; sonuna imza satırı: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (kullanılan modele göre ad değişir). PR gövdesi `🤖 Generated with [Claude Code](https://claude.com/claude-code)` ile biter.
+- Sahadaki uygulama sözleşmesi `backend/src/test/java/com/bilpark/backend/contract/` altındadır (1.0.1+10). Test düşerse sunucu değişikliği düzeltilir; beklentiler (alan, tür, değer, durum, hata kodu) YALNIZCA o sürümün desteği bilerek bırakıldığında (kullanıcı kararı) değiştirilir. İstisna: beklentiler değişmez, hazırlık kodu (veri kurma, arıza üretme) sunucunun iç yapısı değişince uyarlanabilir.
 - Şema değişikliği yeni Flyway migration'ıdır; uygulanmış olan asla düzenlenmez. Davranış değişikliğine test eklenir.
 - Ücretli hiçbir şey (hesap, plan, satın alma) kullanıcı onayı olmadan kullanılmaz.
 - Kabuk komutlarında ters tırnak kullanma. Sahte sırlar `test-secret-…` önekiyle başlar.
@@ -53,7 +54,7 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 İlk geçiş ayrıntıları: `docs/1-kasim-canliya-gecis.md`. Mobil değişiklikler APK ile gider, deploy gerektirmez.
 
 ## 6. Numara kaydı
-- Main'de uygulanmış son Flyway migration: V11 (yabancı plaka ülke kodu). Canlıda uygulanmış: V9.
+- Main'de uygulanmış son Flyway migration: V11 (yabancı plaka ülke kodu). Canlıda uygulanmış: V11 (28 Kasım 2026, main `b738a73`).
 - Sıradaki boş numara: V12. Numaralar brief'te önceden dağıtılır; kullanılmazsa sıradaki iş alır.
 - Yeni migration eklenince bu bölüm ve Durum satırı aynı PR'da güncellenir.
 
