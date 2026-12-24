@@ -230,6 +230,7 @@ class EventOrderPostgresTest {
 
     @Test
     void emptyListCarriesTheVersionToo() throws Exception {
+        spots.deleteAll(); // left by the other tests
         enter("34EMP1");
         try (LiveClient phone = LiveClient.officer(port, mapper)) {
             HttpResponse<String> r = phone.get("/parking/filter?street=CUMHURIYET");
