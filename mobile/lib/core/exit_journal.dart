@@ -290,7 +290,9 @@ class ExitJournal {
   }
 
   Future<void> _single(String id, Future<void> Function() work) =>
-      _running[id] ??= work().whenComplete(() => _running.remove(id));
+      _running[id] ??= work().whenComplete(() {
+        _running.remove(id); // değeri DÖNDÜRME: whenComplete dönen Future'ı bekler, o da bu işin kendisidir
+      });
 
   /// Geri alma süresini beklemeden gönderir.
   Future<void> sendNow(String id) => _single(id, () async {

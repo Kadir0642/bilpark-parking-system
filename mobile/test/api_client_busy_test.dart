@@ -36,6 +36,7 @@ void main() {
   /// [responses] sırayla verilir; bittiğinde sonuncusu tekrarlanır.
   Future<T> run<T>(List<http.Response Function()> responses, Future<T> Function() body) {
     var i = 0;
+    ApiClient.httpClient = null; // istemci kalıcıdır: bu çağrının sahte sunucusu kullanılsın
     return http.runWithClient(body, () => MockClient((req) async {
           requests.add(req);
           final f = responses[i < responses.length ? i : responses.length - 1];
@@ -214,6 +215,17 @@ void main() {
       expect(await run([() => _json(401, '{}')], ApiClient.sessionIsInvalid), isTrue);
       expect(await ApiClient.getToken(), isNull);
     });
+  });
+
+  test('arka plan okuması 503 alınca yeniden denenmez (yük katlanmaz), Retry-After hatada taşınır', () async {
+    await expectLater(
+      run([() => _json(503, '{}', headers: {'retry-after': '9'})], () => ApiClient.get('/parking/filter', background: true)),
+      throwsA(isA<ApiException>()
+          .having((e) => e.isBusy, 'busy', isTrue)
+          .having((e) => e.retryAfter, 'retryAfter', const Duration(seconds: 9))),
+    );
+    expect(requests, hasLength(1));
+    expect(sleeps, isEmpty);
   });
 
   test('başarılı istek "sunucu yoğun" notunu kaldırır', () async {

@@ -332,7 +332,9 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
       username: AppConstants.currentUser,
     );
     final stored = await exitJournal.begin(intent);
-    if (stored == false) {
+    if (stored == null) {
+      _showSnack('${formatPlate(intent.plate)} için bir işlem zaten sürüyor, sonucunu bekleyin.');
+    } else if (!stored) {
       _showSnack('${formatPlate(intent.plate)} işlemi telefona yazılamadı. Sonucu görene kadar uygulamayı kapatmayın.',
           tone: BadgeTone.danger, duration: const Duration(seconds: 7));
     }
