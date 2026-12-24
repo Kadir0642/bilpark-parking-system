@@ -1,6 +1,5 @@
 package com.bilpark.backend.contract;
 
-import com.bilpark.backend.auth.CustomUserDetailsService;
 import com.bilpark.backend.license.LicenseService;
 import com.bilpark.backend.model.LicenseInfo;
 import com.bilpark.backend.model.ParkingRecord;
@@ -10,24 +9,24 @@ import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.model.Tariff;
 import com.bilpark.backend.model.User;
 import com.bilpark.backend.repository.LicenseInfoRepository;
-import com.bilpark.backend.repository.ParkSpotRepository;
 import com.bilpark.backend.repository.ParkingRecordRepository;
 import com.bilpark.backend.repository.TariffRepository;
 import com.bilpark.backend.repository.UserRepository;
 import com.bilpark.backend.repository.ZoneRepository;
 import com.bilpark.backend.service.TariffService;
-import com.bilpark.backend.sync.SyncService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.scheduling.config.IntervalTask;
+import org.springframework.scheduling.config.ScheduledTask;
+import org.springframework.scheduling.config.ScheduledTaskHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
@@ -35,6 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -44,16 +44,16 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 import static com.bilpark.backend.contract.JsonShape.assertShape;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * SAHADAKİ UYGULAMA SÖZLEŞMESİ: saha uygulaması 1.0.1+10 (commit 6312f18).
@@ -62,8 +62,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code code} değerini korumalıdır. Liste sunucunun bugünkü yanıtından değil, uygulamanın kodundan
  * çıkarılmıştır (her bölümde dosya adı yazılı; {@code git show 6312f18:mobile/lib/<dosya>}).
  *
- * <p>Bu test YALNIZCA bu sürümün desteği bilerek bırakıldığında değiştirilir (CLAUDE.md §3).
- * Test düşüyorsa düzeltilecek olan sunucu değişikliğidir. Alan eklemek serbesttir.
+ * <p>Beklentiler (alan, tür, değer, HTTP durumu, hata kodu) YALNIZCA bu sürümün desteği bilerek bırakıldığında
+ * değiştirilir (CLAUDE.md §3); test düşüyorsa düzeltilecek olan sunucu değişikliğidir. Sunucunun iç yapısı
+ * değişirse hazırlık kodu (veri kurma, arıza üretme) uyarlanabilir. Alan eklemek serbesttir.
  */
 @SpringBootTest(properties = {
         // Ayrı bellek veritabanı: tarife ve lisans burada değiştiriliyor, diğer test bağlamları etkilenmesin
@@ -72,6 +73,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "bilpark.rate-limit.login.per-ip=15"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@Import(FaultyDataSource.class)
 class FieldApp101ContractTest {
 
     @Autowired MockMvc mvc;
@@ -84,13 +86,22 @@ class FieldApp101ContractTest {
     @Autowired TariffService tariffService;
     @Autowired LicenseInfoRepository licenses;
     @Autowired LicenseService licenseService;
-    @Autowired SyncService syncService;
+    @Autowired List<ScheduledTaskHolder> schedulers;
     @Autowired PasswordEncoder passwordEncoder;
-    @MockitoSpyBean ParkSpotRepository spots;
-    @MockitoSpyBean CustomUserDetailsService userDetails;
 
     private static final String STREET = "TEVFIK_BEY";
     private static final Map<String, String> TOKENS = new ConcurrentHashMap<>();
+
+    /** core/live_sync.dart: 60 sn kare gelmezse bağlantı ölü sayılır (heartbeatTimeout). */
+    private static final Duration MAX_HEARTBEAT_INTERVAL = Duration.ofSeconds(45);
+
+    /** Kare istekten biraz sonra gelebilir (gönderim ayrı iş parçacığında olabilir); okuma bu kadar bekler. */
+    private static final Duration FRAME_WAIT = Duration.ofSeconds(10);
+
+    @AfterEach
+    void healDatabase() {
+        FaultyDataSource.heal();
+    }
 
     // ---- tarife gövdesi (core/tariff.dart: Tariff.fromJson, core/vehicle_types.dart) -----------------------
 
@@ -208,9 +219,7 @@ class FieldApp101ContractTest {
 
         JsonNode tariff = ok(app(get("/api/tariff/current"), null));
         assertShape("GET /tariff/current", tariff, TARIFF);
-        // etkin satırda fiyat null olamaz (uygulama sessizce yanlış tahmin gösterir)
-        assertShape("GET /tariff/current SMALL", row(tariff.get("vehicleTypes"), "code", "SMALL"),
-                "firstHour:num", "extraHour:num", "subscriptionMonthly:num");
+        assertEnabledPrices("GET /tariff/current", tariff);
     }
 
     // =======================================================================================================
@@ -318,8 +327,11 @@ class FieldApp101ContractTest {
     // code == CONFLICT: uygulama "tekrar dene" düğmesi gösterir
     @Test
     void lock_conflict_is_retryable() throws Exception {
-        doThrow(new PessimisticLockingFailureException("test")).when(spots).findByPlateForUpdate(any());
-        refused(app(post("/api/parking/check-out").param("plate", plate()), officer()), 409, "CONFLICT");
+        String off = officer();
+        String plate = plate();
+        ok(app(checkIn(plate, UUID.randomUUID().toString()), off));
+        FaultyDataSource.lockConflictOn("active_park_spots");
+        refused(app(post("/api/parking/check-out").param("plate", plate), off), 409, "CONFLICT");
     }
 
     @Test
@@ -370,6 +382,122 @@ class FieldApp101ContractTest {
 
         // kayıt yoksa 404: uygulama boş liste gösterir, hata göstermez
         refused(app(get("/api/parking/history/search").param("plate", "ZZZZ0000"), officer()), 404, "NOT_FOUND");
+    }
+
+    // =======================================================================================================
+    // Tutarlar ve abonelik: uygulama bunları olduğu gibi gösterir ve tahsil ettirir
+    // (parking_map_screen.dart, vehicle_detail_screen.dart, history_screen.dart, dashboard_screen.dart)
+    // =======================================================================================================
+
+    @Test
+    void money_and_subscription_values() throws Exception {
+        String off = officer();
+        // Gün boyu ücretli tarife: sonuç testin koştuğu saate bağlı olmaz
+        activate(scheduleTariff("00:00", "00:00", false));
+        try {
+            JsonNode tariff = ok(app(get("/api/tariff/current"), null));
+            assertEquals(25.0, tariff.get("small").get("firstHour").asDouble());
+            assertEquals(15.0, tariff.get("small").get("extraHour").asDouble());
+            assertEquals(50.0, tariff.get("large").get("firstHour").asDouble());
+            assertEquals(30.0, tariff.get("large").get("extraHour").asDouble());
+            assertEquals(5, tariff.get("freeMinutes").asInt());
+            assertEquals("00:00", tariff.get("paidStart").asString());
+            assertEquals("00:00", tariff.get("paidEnd").asString());
+            JsonNode small = row(tariff.get("vehicleTypes"), "code", "SMALL");
+            assertEquals(25.0, small.get("firstHour").asDouble());
+            assertEquals(15.0, small.get("extraHour").asDouble());
+
+            // 90 dakikalık Otomobil: ilk saat 25 + başlayan 1 ek saat 15 = 40
+            String enteredAt = DateTimeFormatter.ISO_INSTANT.format(
+                    Instant.now().minus(90, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS));
+            long since = version(off);
+            String payer = plate();
+            String runner = plate();
+            String member = subscriberPlate();
+            for (String p : List.of(payer, runner, member)) {
+                ok(app(checkIn(p, UUID.randomUUID().toString()).param("clientEntryTime", enteredAt), off));
+            }
+
+            JsonNode parked = ok(app(get("/api/parking/filter").param("street", STREET), off));
+            assertFalse(row(parked, "currentPlate", payer).get("hasSubscription").asBoolean());
+            assertTrue(row(parked, "currentPlate", member).get("hasSubscription").asBoolean());
+            JsonNode entries = ok(app(get("/api/sync").param("since", String.valueOf(since)), off));
+            assertFalse(event(entries, "VEHICLE_ENTERED", payer).get("payload").get("hasSubscription").asBoolean());
+            assertTrue(event(entries, "VEHICLE_ENTERED", member).get("payload").get("hasSubscription").asBoolean());
+
+            JsonNode preview = ok(app(get("/api/parking/fee-preview").param("plate", payer), off));
+            assertEquals(40.0, preview.get("fee").asDouble(), preview.toString());
+            assertEquals(90, preview.get("durationMinutes").asInt());
+            assertEquals(90, preview.get("paidMinutes").asInt());
+            assertEquals(0, preview.get("freeMinutes").asInt());
+            assertFalse(preview.get("hasSubscription").asBoolean());
+            assertTrue(stream(preview.get("segments")).allMatch(seg -> seg.get("paid").asBoolean()));
+            JsonNode memberPreview = ok(app(get("/api/parking/fee-preview").param("plate", member), off));
+            assertEquals(0.0, memberPreview.get("fee").asDouble());
+            assertTrue(memberPreview.get("hasSubscription").asBoolean());
+
+            JsonNode paid = ok(app(post("/api/parking/check-out").param("plate", payer)
+                    .param("paymentMethod", "CASH"), off));
+            assertEquals(40.0, paid.get("fee").asDouble());
+            JsonNode free = ok(app(post("/api/parking/check-out").param("plate", member)
+                    .param("paymentMethod", "CASH"), off));
+            assertEquals(0.0, free.get("fee").asDouble());
+            assertEquals("SUBSCRIPTION", free.get("paymentMethod").asString());
+            JsonNode escaped = ok(app(post("/api/parking/runaway").param("plate", runner), off));
+            assertEquals(40.0, escaped.get("debt").asDouble());
+
+            JsonNode history = ok(app(get("/api/parking/history").param("street", STREET), off));
+            assertEquals(40.0, row(history, "licensePlate", payer).get("fee").asDouble());
+            assertEquals(90, row(history, "licensePlate", payer).get("paidMinutes").asInt());
+            assertEquals(40.0, row(history, "licensePlate", runner).get("fee").asDouble());
+            assertEquals(0.0, row(history, "licensePlate", member).get("fee").asDouble());
+
+            // kaçan araç geri gelince borcu uyarı olarak gösterilir
+            JsonNode back = ok(app(checkIn(runner, UUID.randomUUID().toString()), off));
+            assertEquals(40.0, back.get("accumulatedDebt").asDouble());
+        } finally {
+            activate(scheduleTariff("08:00", "22:00", false));
+        }
+    }
+
+    // =======================================================================================================
+    // Listeler kırpılmaz: parking_map_screen.dart ve dashboard_screen.dart sayfalama bilmez
+    // =======================================================================================================
+
+    @Test
+    void parked_list_is_complete() throws Exception {
+        String off = officer();
+        List<String> plates = new ArrayList<>();
+        for (int i = 0; i < 120; i++) {
+            String plate = "34TPL" + (100 + i);
+            plates.add(plate);
+            ok(app(checkIn(plate, UUID.randomUUID().toString()), off));
+        }
+        List<String> listed = strings(ok(app(get("/api/parking/filter").param("street", STREET), off)), "currentPlate");
+        List<String> missing = plates.stream().filter(p -> !listed.contains(p)).toList();
+        assertTrue(missing.isEmpty(), "ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: /parking/filter tam liste dönmeli; eksik "
+                + missing.size() + " araç");
+    }
+
+    // Vardiya özeti bu listeden hesaplanır: en yeni 50 kayıt her zaman gelmeli (sınır büyüyebilir, küçülemez)
+    @Test
+    void history_returns_at_least_the_newest_fifty() throws Exception {
+        List<String> newest = new ArrayList<>();
+        for (int i = 0; i < 55; i++) {
+            String plate = "34GCM" + (100 + i);
+            if (i < 50) newest.add(plate);
+            ParkingRecord r = new ParkingRecord(plate, StreetLocation.ALI_RIZA_OZKAY, null, "Merkez", "Bilecik",
+                    LocalDateTime.now(clock).minusMinutes(i + 1));
+            r.setExitTime(LocalDateTime.now(clock));
+            r.setStatus(ParkingStatus.PAID);
+            r.setFee(1.0);
+            records.save(r);
+        }
+        List<String> listed = strings(ok(app(get("/api/parking/history").param("street", "ALI_RIZA_OZKAY"), admin())),
+                "licensePlate");
+        List<String> missing = newest.stream().filter(p -> !listed.contains(p)).toList();
+        assertTrue(missing.isEmpty(), "ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: /parking/history en yeni 50 kaydı dönmeli; "
+                + "eksik " + missing.size());
     }
 
     // =======================================================================================================
@@ -426,7 +554,7 @@ class FieldApp101ContractTest {
     @Test
     void database_down_on_a_list_is_503_with_retry_after() throws Exception {
         String off = officer();
-        doThrow(new CannotGetJdbcConnectionException("test")).when(spots).findByStreet(any());
+        FaultyDataSource.databaseDown();
         MockHttpServletResponse res = send(app(get("/api/parking/filter").param("street", STREET), off));
         assertRefused(res, 503, "SERVICE_UNAVAILABLE");
         assertRetryAfter(res);
@@ -434,9 +562,10 @@ class FieldApp101ContractTest {
 
     @Test
     void database_down_during_token_check_or_login_is_503_not_401() throws Exception {
-        String off = officer();
-        doThrow(new CannotGetJdbcConnectionException("test")).when(userDetails).loadForToken(any());
-        doThrow(new CannotGetJdbcConnectionException("test")).when(userDetails).loadUserByUsername(any());
+        // hiç kimlikli istek yapmamış kullanıcı: token denetimi veritabanına gitmek zorunda (önbellek boş)
+        newOfficer("sozlesme-yogun", 2L);
+        String off = login("sozlesme-yogun", "test-secret-sozlesme-1");
+        FaultyDataSource.databaseDown();
         for (MockHttpServletRequestBuilder req : List.of(
                 app(get("/api/me"), off),
                 app(get("/api/sync"), off),
@@ -504,23 +633,60 @@ class FieldApp101ContractTest {
         }
 
         // Aynı olaylar canlı akışta: "event:" adı türle aynı, "data:" zarfın kendisi
-        syncService.heartbeat();
-        List<Frame> frames = frames(sse);
-        assertEquals("HELLO", frames.get(0).name());
+        frame(sse, "HELLO");
+        assertEquals("HELLO", frames(sse).get(0).name());
         for (String type : List.of("VEHICLE_ENTERED", "VEHICLE_EXITED", "VEHICLE_RUNAWAY", "VEHICLE_CANCELLED",
                 "RECORD_CANCELLED")) {
-            Frame f = frame(frames, type);
+            Frame f = frame(sse, type);
             assertShape("SSE " + type, f.data(), ENVELOPE);
             assertShape("SSE " + type, f.data(), "payload.plate:str");
             assertEquals(type, f.data().get("type").asString());
         }
-        assertShape("SSE HEARTBEAT", frame(frames, "HEARTBEAT").data(), "version:num");
 
         // sunucudan ileride bir sürüm: akışta RESET, /sync'te resetRequired
         long ahead = sync.get("version").asLong() + 1000;
-        assertShape("SSE RESET", frame(frames(openStream(off, ahead)), "RESET").data(), "version:num");
-        assertTrue(ok(app(get("/api/sync").param("since", String.valueOf(ahead)), off))
-                .get("resetRequired").asBoolean());
+        assertShape("SSE RESET", frame(openStream(off, ahead), "RESET").data(), "version:num");
+        JsonNode reset = ok(app(get("/api/sync").param("since", String.valueOf(ahead)), off));
+        assertShape("GET /sync (reset)", reset, "version:num", "events:arr", "hasMore:bool", "resetRequired:bool");
+        assertTrue(reset.get("resetRequired").asBoolean());
+        // uygulama bu sürümden devam eder
+        assertEquals(sync.get("version").asLong(), reset.get("version").asLong());
+    }
+
+    @Test
+    void heartbeat_arrives_before_the_app_gives_up() throws Exception {
+        String off = officer();
+        MockHttpServletResponse sse = openStream(off, version(off));
+        frame(sse, "HELLO");
+        Duration interval = runHeartbeat(sse);
+        assertShape("SSE HEARTBEAT", frame(sse, "HEARTBEAT").data(), "version:num");
+        assertTrue(interval.compareTo(MAX_HEARTBEAT_INTERVAL) <= 0,
+                "ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: HEARTBEAT aralığı " + interval.toSeconds()
+                        + " sn; uygulama 60 sn sessizlikte bağlantıyı keser");
+    }
+
+    /**
+     * Sabit aralıklı zamanlanmış işleri çalıştırıp akışa HEARTBEAT yazanı bulur (sınıf ve metot adından bağımsız)
+     * ve aralığını döndürür.
+     */
+    private Duration runHeartbeat(MockHttpServletResponse stream) throws Exception {
+        for (ScheduledTaskHolder holder : schedulers) {
+            for (ScheduledTask scheduled : holder.getScheduledTasks()) {
+                if (!(scheduled.getTask() instanceof IntervalTask task)) continue;
+                long before = heartbeats(stream);
+                task.getRunnable().run();
+                long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+                do {
+                    if (heartbeats(stream) > before) return task.getIntervalDuration();
+                    Thread.sleep(20);
+                } while (System.nanoTime() < deadline);
+            }
+        }
+        return fail("ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: akışa HEARTBEAT yazan sabit aralıklı iş yok");
+    }
+
+    private long heartbeats(MockHttpServletResponse stream) throws Exception {
+        return frames(stream).stream().filter(f -> f.name().equals("HEARTBEAT")).count();
     }
 
     // TARIFF_UPDATED, VEHICLE_TYPES_UPDATED, LICENSE_UPDATED
@@ -529,7 +695,7 @@ class FieldApp101ContractTest {
         String off = officer();
         long since = version(off);
 
-        long first = scheduleTariff(true);
+        long first = scheduleTariff("08:00", "22:00", true);
         JsonNode current = ok(app(get("/api/tariff/current"), null));
         String[] upcoming = Stream.of(TARIFF).filter(f -> !f.startsWith("upcoming"))
                 .map(f -> "upcoming." + (f.startsWith("effectiveFrom") ? "effectiveFrom:time" : f))
@@ -540,16 +706,18 @@ class FieldApp101ContractTest {
         assertShape("TARIFF_UPDATED zarfı", scheduled, ENVELOPE);
         assertShape("TARIFF_UPDATED yükü", scheduled.get("payload"), TARIFF);
         assertShape("TARIFF_UPDATED yükü (upcoming)", scheduled.get("payload"), upcoming);
+        assertEnabledPrices("TARIFF_UPDATED yükü (upcoming)", scheduled.get("payload").get("upcoming"));
 
         activate(first);
         JsonNode events = ok(app(get("/api/sync").param("since", String.valueOf(since)), off));
         assertShape("TARIFF_UPDATED yükü (yürürlükte)", last(events, "TARIFF_UPDATED").get("payload"), TARIFF);
+        assertEnabledPrices("TARIFF_UPDATED yükü (yürürlükte)", last(events, "TARIFF_UPDATED").get("payload"));
         JsonNode types = last(events, "VEHICLE_TYPES_UPDATED").get("payload");
         assertShape("VEHICLE_TYPES_UPDATED", types,
                 Stream.of(VEHICLE_TYPES).map(f -> "vehicleTypes" + f).toArray(String[]::new));
         assertTrue(strings(types.get("vehicleTypes"), "code").contains("MOTORCYCLE"));
 
-        activate(scheduleTariff(false)); // motosiklet yeniden kapalı: diğer testler bunu bekler
+        activate(scheduleTariff("08:00", "22:00", false)); // motosiklet yeniden kapalı: diğer testler bunu bekler
 
         LicenseInfo l = licenseService.current();
         licenseService.update(l.getExpiresOn(), l.getGraceDays(), null, null);
@@ -564,7 +732,6 @@ class FieldApp101ContractTest {
         User user = newOfficer("sozlesme-olay", 2L);
         String token = login("sozlesme-olay", "test-secret-sozlesme-1");
         long since = version(token);
-        MockHttpServletResponse sse = openStream(token, since);
 
         ok(app(put("/api/admin/users/" + user.getId() + "/zone").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"zoneId\":3}"), admin()));
@@ -576,10 +743,13 @@ class FieldApp101ContractTest {
         assertEquals("sozlesme-olay", updated.get("payload").get("username").asString());
         assertEquals("OFFICER", updated.get("payload").get("role").asString());
 
+        // sunucu saha değişince akışı kapatabilir; uygulama yeniden açar (live_sync.dart), test de öyle yapar
+        MockHttpServletResponse sse = openStream(token, version(token));
+        frame(sse, "HELLO");
         ok(app(put("/api/admin/users/" + user.getId() + "/active").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"active\":false}"), admin()));
         // kullanıcı artık /sync çağıramaz: olay yalnızca açık akıştan ulaşır
-        Frame off = frame(frames(sse), "USER_DEACTIVATED");
+        Frame off = frame(sse, "USER_DEACTIVATED");
         assertShape("SSE USER_DEACTIVATED", off.data(), ENVELOPE);
         assertEquals("USER_DEACTIVATED", off.data().get("type").asString());
         refused(app(get("/api/me"), token), 401, "UNAUTHORIZED");
@@ -624,13 +794,16 @@ class FieldApp101ContractTest {
         return mapper.readTree(res.getContentAsString(StandardCharsets.UTF_8));
     }
 
-    /** Uygulama başarıda her 2xx'i kabul eder. */
+    /** Uygulama başarıda her 2xx'i kabul eder; /sync (ve /events) için yalnız 200'ü (core/live_sync.dart). */
     private JsonNode ok(MockHttpServletRequestBuilder req) throws Exception {
         var result = mvc.perform(req).andReturn();
         MockHttpServletResponse res = result.getResponse();
         assertTrue(res.getStatus() >= 200 && res.getStatus() < 300,
                 () -> result.getRequest().getMethod() + " " + result.getRequest().getRequestURI()
                         + " -> " + res.getStatus() + " " + new String(res.getContentAsByteArray(), StandardCharsets.UTF_8));
+        if (result.getRequest().getRequestURI().equals("/api/sync")) {
+            assertEquals(200, res.getStatus(), "ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: /sync yalnız 200 dönmeli");
+        }
         return json(res);
     }
 
@@ -715,8 +888,9 @@ class FieldApp101ContractTest {
         licenseService.evictCache();
     }
 
-    private long scheduleTariff(boolean motorcycle) throws Exception {
-        String draft = "{\"freeMinutes\":5,\"paidStart\":\"08:00\",\"paidEnd\":\"22:00\",\"vehicleTypes\":["
+    private long scheduleTariff(String paidStart, String paidEnd, boolean motorcycle) throws Exception {
+        String draft = "{\"freeMinutes\":5,\"paidStart\":\"" + paidStart + "\",\"paidEnd\":\"" + paidEnd
+                + "\",\"vehicleTypes\":["
                 + "{\"code\":\"SMALL\",\"enabled\":true,\"firstHour\":25,\"extraHour\":15,\"subscriptionMonthly\":2500},"
                 + "{\"code\":\"LARGE\",\"enabled\":true,\"firstHour\":50,\"extraHour\":30,\"subscriptionMonthly\":3000},"
                 + "{\"code\":\"MOTORCYCLE\",\"enabled\":" + motorcycle
@@ -736,6 +910,16 @@ class FieldApp101ContractTest {
         t.setEffectiveFrom(LocalDateTime.now(clock).minusMinutes(1));
         tariffs.save(t);
         tariffService.activateDue();
+    }
+
+    /** Etkin her tipte fiyat dolu olmalı (null gelirse uygulama sessizce yanlış tahmin gösterir). */
+    private static void assertEnabledPrices(String where, JsonNode tariff) {
+        List<JsonNode> enabled = stream(tariff.get("vehicleTypes")).filter(v -> v.get("enabled").asBoolean()).toList();
+        assertTrue(enabled.size() >= 2, where + ": etkin araç tipleri eksik " + tariff);
+        for (JsonNode v : enabled) {
+            assertShape(where + " " + v.get("code").asString(), v,
+                    "firstHour:num", "extraHour:num", "subscriptionMonthly:num");
+        }
     }
 
     // ---- yanıt yardımcıları --------------------------------------------------------------------------------
@@ -783,6 +967,7 @@ class FieldApp101ContractTest {
         return mvc.perform(app(get("/api/events").param("since", String.valueOf(since))
                         .header("Accept", "text/event-stream").header("Cache-Control", "no-cache"), token))
                 .andExpect(request().asyncStarted())
+                .andExpect(status().isOk())
                 .andReturn().getResponse();
     }
 
@@ -791,7 +976,9 @@ class FieldApp101ContractTest {
         List<Frame> out = new ArrayList<>();
         String name = null;
         StringBuilder data = new StringBuilder();
-        for (String line : stream.getContentAsString(StandardCharsets.UTF_8).split("\n", -1)) {
+        String text = stream.getContentAsString(StandardCharsets.UTF_8);
+        // yalnız tamamlanmış kareler (boş satırla biten): başka parçacık yazarken yarım kare okunmasın
+        for (String line : text.substring(0, text.lastIndexOf("\n\n") + 1).split("\n", -1)) {
             if (line.isEmpty()) {
                 if (name != null) out.add(new Frame(name, mapper.readTree(data.toString())));
                 name = null;
@@ -808,9 +995,18 @@ class FieldApp101ContractTest {
         return out;
     }
 
-    private static Frame frame(List<Frame> frames, String name) {
-        return frames.stream().filter(f -> f.name().equals(name)).findFirst()
-                .orElseGet(() -> fail("ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: akışta " + name + " karesi yok: "
-                        + frames.stream().map(Frame::name).toList()));
+    /** Kare gelene kadar akışı yeniden okur (en çok {@link #FRAME_WAIT}). */
+    private Frame frame(MockHttpServletResponse stream, String name) throws Exception {
+        long deadline = System.nanoTime() + FRAME_WAIT.toNanos();
+        while (true) {
+            List<Frame> frames = frames(stream);
+            Optional<Frame> found = frames.stream().filter(f -> f.name().equals(name)).findFirst();
+            if (found.isPresent()) return found.get();
+            if (System.nanoTime() > deadline) {
+                return fail("ESKİ UYGULAMA SÖZLEŞMESİ BOZULDU: akışta " + name + " karesi yok: "
+                        + frames.stream().map(Frame::name).toList());
+            }
+            Thread.sleep(20);
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 Bu dosya, repoda çalışan her yapay zeka agent'ının tek kaynağıdır (Claude Code okur; diğer agent'lar için bkz. AGENTS.md). Yöntem (orkestrasyon) agent'ın skill'indedir; bu dosya yalnızca BilPark'a özgü bilgiyi taşır. Kısa tutulur.
 
-**Durum (28 Kasım 2026):** canlıda; main `b738a73`; Flyway canlıda ve main'de V11. Telefonlardaki saha uygulaması: 1.0.1+10.
+**Durum (24 Aralık 2026):** canlıda; main `7a7f38d`; Flyway canlıda (28 Kasım'dan beri) ve main'de V11. Telefonlardaki saha uygulaması: 1.0.1+10.
 
 ## 1. Ürün ve parçalar
 Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, vardiya, abonelik, borç sorgusu).
@@ -18,7 +18,7 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 - Flutter: `cd mobile && flutter pub get && flutter analyze && flutter test`. CI ikisini de koşar; `integration_test/` cihaz ister, CI'da yoktur.
 - İmzalı release APK: `BILPARK_KEY_PROPERTIES` ortam değişkeni anahtar özellik dosyasını gösterir, ardından `flutter build apk --release`. Ayrıntı `docs/android-imzalama.md`. Anahtar ve özellik dosyası ASLA commit'lenmez, çıktıda/raporda yazılmaz. Telefona kurarken eski uygulamanın ÜZERİNE güncelle (silip kurma yeni cihaz kimliği üretir).
 - Web paneli yerelde: `python -m http.server 5500 -d web`, sonra `admin-panel.html?api=http://localhost:8080`. Tam yığın: `docs/yerel-demo.md`.
-- CI: `maven.yml` (`mvn -B package`, JDK 21) ve `flutter.yml` (analyze + test). İkisi de yeşil olmadan birleştirme istenmez.
+- CI: `maven.yml` (`mvn -B package`, JDK 21), `flutter.yml` (analyze + test) ve `web.yml` (web testleri; yalnız `web/` değişince koşar). Koşanların hepsi yeşil olmadan birleştirme istenmez.
 
 ## 3. Çalışma kuralları
 - Orkestrasyon skill'i kullanılır: orkestratör planlar, alt agent'lar iş yapar.
@@ -31,7 +31,7 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 - Erken birleştirilmiş bir PR'ın düzeltmesi, güncel `main`'den açılan yeni dalda ve yeni PR'da yapılır.
 - Push'tan önce `git fetch origin` ve `origin/main`'i dala birleştir. Commit'ler sık atılır.
 - Commit mesajı Türkçe; sonuna imza satırı: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (kullanılan modele göre ad değişir). PR gövdesi `🤖 Generated with [Claude Code](https://claude.com/claude-code)` ile biter.
-- Sahadaki uygulama sözleşmesi `backend/src/test/java/com/bilpark/backend/contract/` altındadır (1.0.1+10). Test düşerse sunucu değişikliği düzeltilir; test YALNIZCA o sürümün desteği bilerek bırakıldığında (kullanıcı kararı) değiştirilir.
+- Sahadaki uygulama sözleşmesi `backend/src/test/java/com/bilpark/backend/contract/` altındadır (1.0.1+10). Test düşerse sunucu değişikliği düzeltilir; beklentiler (alan, tür, değer, durum, hata kodu) YALNIZCA o sürümün desteği bilerek bırakıldığında (kullanıcı kararı) değiştirilir. İstisna: beklentiler değişmez, hazırlık kodu (veri kurma, arıza üretme) sunucunun iç yapısı değişince uyarlanabilir.
 - Şema değişikliği yeni Flyway migration'ıdır; uygulanmış olan asla düzenlenmez. Davranış değişikliğine test eklenir.
 - Ücretli hiçbir şey (hesap, plan, satın alma) kullanıcı onayı olmadan kullanılmaz.
 - Kabuk komutlarında ters tırnak kullanma. Sahte sırlar `test-secret-…` önekiyle başlar.
