@@ -1,6 +1,7 @@
 package com.bilpark.backend.postgres;
 
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.IntegrityViolations;
 import com.bilpark.backend.common.Overload;
 import com.bilpark.backend.model.ParkingRecord;
 import com.bilpark.backend.model.ParkingStatus;
@@ -198,6 +199,23 @@ class ServerHardeningPostgresTest {
             }
             return users.findByIdForUpdate(second);
         });
+    }
+
+    @Test
+    void aPlateDuplicateIsToldApartFromOtherViolations() {
+        String insert = "INSERT INTO active_park_spots (id, current_plate, current_type, street, version) VALUES (?, ?, ?, 'TEVFIK_BEY', 0)";
+        jdbc.update(insert, 900001, "34PK1001", "SMALL");
+        assertTrue(IntegrityViolations.isDuplicateValue(violation(insert, 900002, "34PK1001", "SMALL")));
+        Throwable samePrimaryKey = violation(insert, 900001, "34PK1002", "SMALL");
+        assertTrue(IntegrityViolations.isDuplicate(samePrimaryKey));
+        assertFalse(IntegrityViolations.isDuplicateValue(samePrimaryKey));
+        assertFalse(IntegrityViolations.isDuplicate(violation(insert, 900003, "34PK1003", "YOK"))); // unknown type: FK
+        assertTrue(IntegrityViolations.isMissingOrInvalidColumn(violation(insert, 900004, null, "SMALL")));
+        jdbc.update("DELETE FROM active_park_spots WHERE id = 900001");
+    }
+
+    private Throwable violation(String sql, Object... args) {
+        return assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> jdbc.update(sql, args));
     }
 
     @Test

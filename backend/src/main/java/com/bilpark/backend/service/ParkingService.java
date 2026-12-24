@@ -3,6 +3,7 @@ package com.bilpark.backend.service;
 import com.bilpark.backend.audit.AuditService;
 import com.bilpark.backend.common.ApiException;
 import com.bilpark.backend.common.ErrorCodes;
+import com.bilpark.backend.common.IntegrityViolations;
 import com.bilpark.backend.common.PlateNormalizer;
 import com.bilpark.backend.fee.DaySegment;
 import com.bilpark.backend.fee.FeeBreakdown;
@@ -152,6 +153,12 @@ public class ParkingService
     /** Kayda yazılan giriş saati ve kaynağı (CLIENT: memurun cihazı, SERVER: isteğin ulaştığı an). */
     record EntryTime(LocalDateTime time, String source) {}
 
+    // İstemciden gelen değer günlüğe tek satır ve kısa yazılır
+    private static String forLog(String raw) {
+        String s = raw.length() > 40 ? raw.substring(0, 40) + "..." : raw;
+        return s.replaceAll("[^\\x20-\\x7E]", "_");
+    }
+
     // clientEntryTime: ISO-8601, ofsetli (ör. 2026-10-29T08:15:00Z). Yalnız [şimdi-24s, şimdi+5dk] aralığında kabul edilir;
     // aralık dışı ya da okunamayan değer girişi reddetmez, sunucu saati kullanılır (veri kaybı yerine bugünkü davranış).
     EntryTime resolveEntryTime(String clientEntryTime, LocalDateTime now) {
@@ -161,7 +168,7 @@ public class ParkingService
             client = OffsetDateTime.parse(clientEntryTime.trim())
                     .atZoneSameInstant(clock.getZone()).toLocalDateTime();
         } catch (DateTimeException e) { // unreadable, or a year no time zone can hold
-            log.warn("Unparseable clientEntryTime '{}', using server time", clientEntryTime);
+            log.warn("Unparseable clientEntryTime '{}', using server time", forLog(clientEntryTime));
             return new EntryTime(now, "SERVER");
         }
         if (client.isAfter(now.plus(CLIENT_TIME_FUTURE_TOLERANCE))) {
@@ -267,6 +274,7 @@ public class ParkingService
         try {
             saved = parkSpotRepository.saveAndFlush(newSpot);
         } catch (DataIntegrityViolationException e) {
+            if (!IntegrityViolations.isDuplicateValue(e)) throw e; // plaka çakışması değil: sunucu hatası (500)
             // Eşzamanlı ikinci giriş benzersizlik kısıtına takıldı
             log.info("Concurrent check-in rejected for plate {}", plate);
             throw ApiException.conflict(ErrorCodes.ALREADY_PARKED,
@@ -278,6 +286,7 @@ public class ParkingService
                 checkInRequestRepository.saveAndFlush(new CheckInRequest(
                         checkInRequestId, plate, result.getId(), LocalDateTime.now(clock)));
             } catch (DataIntegrityViolationException e) {
+                if (!IntegrityViolations.isDuplicate(e)) throw e;
                 // Aynı kimlikle eşzamanlı ikinci istek; bu işlem geri alınır
                 log.info("Concurrent duplicate check-in request id {}", checkInRequestId);
                 throw ApiException.conflict(ErrorCodes.ALREADY_PARKED,
@@ -703,7 +712,7 @@ public class ParkingService
         return withSubscriptionAndDebt(parkSpotRepository.findByStreet(street));
     }
 
-    // status null: caddenin son 50 kaydı (eski davranış); verilirse yalnız o durumdaki en yeni 200 kayıt
+    // status null: caddenin son 50 kaydı (eski davranış); RUNAWAY: yalnız kaçaklar, en yeni 200 kayıt
     public List<ParkingRecord> getHistoryByLocation(StreetLocation street, ParkingStatus status){
         return status == null
                 ? parkingRecordRepository.findTop50ByStreetOrderByEntryTimeDesc(street)

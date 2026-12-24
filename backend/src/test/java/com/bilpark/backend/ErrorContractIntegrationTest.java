@@ -5,9 +5,12 @@ import com.bilpark.backend.repository.ErrorLogRepository;
 import com.bilpark.backend.service.ParkingService;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.http.HttpStatus;
@@ -44,6 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@ExtendWith(OutputCaptureExtension.class)
 class ErrorContractIntegrationTest {
 
     @Autowired MockMvc mvc;
@@ -113,6 +117,19 @@ class ErrorContractIntegrationTest {
         assertEquals(before, errorLogs.count());
     }
 
+    /** Whatever the database refuses in a check-in besides a duplicate plate or request id is our fault. */
+    @Test
+    void integrityFailureInACheckInIs500NotAConflict() throws Exception {
+        String token = admin();
+        for (String state : List.of("23502", "23503", "23505", "22001")) {
+            checkInFailsWith(new org.springframework.dao.DataIntegrityViolationException("x", new SQLException("x", state)));
+            checkIn(token).andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+        }
+        mvc.perform(post("/api/parking/check-in").header("Authorization", token).param("plate", "34ERR303")
+                        .param("street", "TEVFIK_BEY").param("side", "x".repeat(300)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
     @Test
     void responseStatusExceptionKeepsItsStatus() throws Exception {
         checkInFailsWith(new ResponseStatusException(HttpStatus.GONE, "Artık yok"));
@@ -132,6 +149,11 @@ class ErrorContractIntegrationTest {
         }
         mvc.perform(get("/api/parking/history").header("Authorization", adm)
                 .param("street", "TEVFIK_BEY").param("status", "NOPE")).andExpect(status().isBadRequest());
+        for (String notRunaway : List.of("PAID", "ACTIVE", "CANCELLED")) {
+            mvc.perform(get("/api/parking/history").header("Authorization", adm)
+                            .param("street", "TEVFIK_BEY").param("status", notRunaway))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+        }
         mvc.perform(get("/api/admin/records/cancelled").header("Authorization", adm).param("page", "x"))
                 .andExpect(status().isBadRequest());
         mvc.perform(put("/api/zones/999999/name").header("Authorization", adm)
@@ -142,7 +164,14 @@ class ErrorContractIntegrationTest {
 
     /** An entry must not be refused, or stuck in the queue, because of an absurd phone clock. */
     @Test
-    void absurdClientEntryTimeFallsBackToTheServerClock() throws Exception {
+    void absurdClientEntryTimeFallsBackToTheServerClock(CapturedOutput output) throws Exception {
+        mvc.perform(post("/api/parking/check-in").header("Authorization", admin())
+                        .param("plate", "34ERR404").param("street", "TEVFIK_BEY").param("zoneId", "1")
+                        .param("clientEntryTime", "saat\r\n2026 ERROR ikinci satir" + "z".repeat(500)))
+                .andExpect(status().isOk());
+        assertTrue(output.getAll().contains("Unparseable clientEntryTime 'saat__2026 ERROR ikinci satir"), "one line");
+        assertFalse(output.getAll().contains("z".repeat(50)), "shortened");
+
         mvc.perform(post("/api/parking/check-in").header("Authorization", admin())
                         .param("plate", "34ERR202").param("street", "TEVFIK_BEY").param("zoneId", "1")
                         .param("clientEntryTime", "+999999999-12-31T23:59:59-18:00"))

@@ -115,11 +115,12 @@ public class TariffService {
 
     /** The tariff that applies right now (activates a due scheduled tariff first). */
     public Tariff current() {
+        activeOrLoad(); // also fills "scheduled": before init() has run neither is known yet
         Tariff s = scheduled;
         if (s != null && isDue(s)) {
             activateDue();
         }
-        Tariff a = activeOrLoad();
+        Tariff a = active;
         if (a == null) {
             // Never price a vehicle with a built-in tariff: the amount would be wrong without anyone noticing
             log.error("No ACTIVE tariff in the database, answering 503");

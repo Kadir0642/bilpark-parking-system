@@ -3,7 +3,9 @@ package com.bilpark.backend.controller;
 import com.bilpark.backend.audit.ErrorLogService;
 import com.bilpark.backend.common.ApiException;
 import com.bilpark.backend.common.ErrorCodes;
+import com.bilpark.backend.common.IntegrityViolations;
 import com.bilpark.backend.common.Overload;
+import com.bilpark.backend.common.RequestBodyLimitFilter;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolationException;
@@ -148,6 +150,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, String>> handleUnreadable(HttpMessageNotReadableException ex) {
+        if (RequestBodyLimitFilter.isTooLarge(ex)) return tooLarge();
         return body(HttpStatus.BAD_REQUEST, ErrorCodes.BAD_REQUEST, "İstek gövdesi okunamadı veya hatalı biçimde.");
     }
 
@@ -179,22 +182,9 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, String>> handleIntegrity(DataIntegrityViolationException ex) {
         // A missing or impossible column value is our bug, not a duplicate: a 409 would drop the queued entry
-        if (isMissingOrInvalidColumn(ex)) return handleGeneric(ex);
+        if (IntegrityViolations.isMissingOrInvalidColumn(ex)) return handleGeneric(ex);
         log.warn("Data integrity violation: {}", ErrorLogService.redact(ex.getMostSpecificCause().getMessage()));
         return body(HttpStatus.CONFLICT, ErrorCodes.CONFLICT, CONFLICT_MSG);
-    }
-
-    /** SQLState 23502 = NOT NULL, 23514 (PostgreSQL) / 23513 (H2) = CHECK. */
-    private static boolean isMissingOrInvalidColumn(DataIntegrityViolationException ex) {
-        for (Throwable t = ex; t != null; t = t.getCause() == t ? null : t.getCause()) {
-            if (t instanceof SQLException sql && sql.getSQLState() != null) {
-                return switch (sql.getSQLState()) {
-                    case "23502", "23514", "23513" -> true;
-                    default -> false;
-                };
-            }
-        }
-        return false;
     }
 
     @ExceptionHandler({PessimisticLockingFailureException.class,
@@ -220,8 +210,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidParameterException.class)
     public ResponseEntity<Map<String, String>> handleBadParameters(InvalidParameterException ex) {
         HttpStatus own = HttpStatus.resolve(ex.getErrorCode());
+        if (own != null && own.value() == 413) return tooLarge();
         return body(own != null && own.is4xxClientError() ? own : HttpStatus.BAD_REQUEST, ErrorCodes.BAD_REQUEST,
                 "Geçersiz istek parametresi.");
+    }
+
+    private static ResponseEntity<Map<String, String>> tooLarge() {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("error", RequestBodyLimitFilter.MESSAGE);
+        m.put("code", ErrorCodes.PAYLOAD_TOO_LARGE);
+        return reply(HttpStatusCode.valueOf(413)).header("Connection", "close").body(m);
     }
 
     // Was 400 with the raw message until December 2026, which made the field app delete queued entries

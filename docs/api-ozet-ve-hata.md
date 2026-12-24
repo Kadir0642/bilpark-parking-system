@@ -72,7 +72,7 @@ Açık kaçak borcu: `status = RUNAWAY` ve `debtPaid = false`. Toplam ve adet **
 | İstek | Sonuç |
 |---|---|
 | `GET /api/parking/history?street=TEVFIK_BEY` | Değişmedi: caddenin giriş saatine göre son 50 kaydı |
-| `GET /api/parking/history?street=TEVFIK_BEY&status=RUNAWAY` | Yeni, isteğe bağlı süzgeç: caddenin yalnız bu durumdaki en yeni **200** kaydı, aynı nesneler ve aynı sıra. Bilinmeyen durum `400 BAD_REQUEST` |
+| `GET /api/parking/history?street=TEVFIK_BEY&status=RUNAWAY` | Yeni, isteğe bağlı süzgeç: caddenin yalnız kaçak kayıtları, en yeni **200**; aynı nesneler ve aynı sıra. `RUNAWAY` dışındaki her değer `400 BAD_REQUEST` |
 | `GET /api/parking/history/search?plate=34AB` | En yeni **200** eşleşme. Boşluk ve tire atıldıktan sonra 2 karakterden kısa sorgu "kayıt yok" yanıtını alır: `404 NOT_FOUND` (kayıt bulunmayan aramayla aynı) |
 | `GET /api/parking/bi/last-records?start&end` | Değişmedi, sınır yok |
 
@@ -95,6 +95,7 @@ Eski sunucu `status` parametresini tanımaz ve karışık son 50 kaydı döndür
 |---|---|---|---|
 | İş kuralı reddi (`ALREADY_PARKED`, `INVALID_PLATE`...) | 4xx | kendi kodu | Tekrar denemez, mesajı gösterir |
 | Bozuk istek (tarih, sayı, eksik parametre, bozuk `%` kodlaması) | 400 | `BAD_REQUEST` / `VALIDATION_ERROR` | Tekrar denemez |
+| İstek gövdesi üst sınırı 256 KB | 413 | `PAYLOAD_TOO_LARGE` | Tekrar denemez |
 | Geçici kilit, kilitlenme (deadlock) ya da sıralama çakışması | **503** + `Retry-After` | `SERVICE_UNAVAILABLE` | İşlem **yapılmadı**; bekleyip aynı isteği yineler (eskiden `409 CONFLICT`) |
 | Veritabanına ulaşılamıyor, geçerli tarife yüklenemiyor | 503 + `Retry-After` | `SERVICE_UNAVAILABLE` | Bekleyip yineler |
 | Beklenmeyen sunucu hatası | **500** | `INTERNAL_ERROR` | Girişi kuyrukta tutar (eskiden `400 BAD_REQUEST` ve ham iç mesaj) |

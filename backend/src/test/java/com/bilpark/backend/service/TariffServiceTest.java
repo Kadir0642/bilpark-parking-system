@@ -300,6 +300,16 @@ class TariffServiceTest {
     }
 
     @Test
+    void requestBeforeStartupFinishedActivatesADueScheduledTariffFirst() {
+        Long id = draftId(); // 30 TL; the active one is 25
+        service.schedule(id, LocalDateTime.of(2026, 11, 1, 0, 0), "secret", admin);
+        clock.set(LocalDateTime.of(2026, 11, 1, 0, 1));
+        TariffService early = notStarted();
+        assertEquals(30.0, early.current().priceOf("SMALL").getFirstHour());
+        assertEquals(id, early.current().getId());
+    }
+
+    @Test
     void withoutAnActiveTariffTheAnswerIs503NotABuiltInPrice() {
         store.clear();
         TariffService early = notStarted();

@@ -11,9 +11,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 
-/** Counts 5xx answers for /api/health. Outermost filter, so the 503s written by the security filters count too. */
+/** Counts 5xx answers for /api/health. Outside the security chain, so the 503s written by the security filters count too. */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
 public class ServerErrorCountFilter extends OncePerRequestFilter {
 
     private final ServerSignals signals;
