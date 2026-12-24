@@ -81,7 +81,7 @@ class MarchLiveSchemaUpgradePostgresTest {
 
         try (Connection c = conn(url); Statement st = c.createStatement()) {
             // baselined below V1, so the idempotent V1 creates users, zones, subscriptions and fiscal_years
-            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11"),
+            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11", "SQL:12"),
                     strings(c, "SELECT type || ':' || version FROM flyway_schema_history ORDER BY installed_rank"));
             assertEquals(0, count(c, "SELECT count(*) FROM flyway_schema_history WHERE NOT success"));
 
@@ -145,8 +145,8 @@ class MarchLiveSchemaUpgradePostgresTest {
     }
 
     @Test
-    void liveAtV7UpgradesToV11WithExactlyFourMigrationsAndKeepsEveryRow() throws Exception {
-        // production state: March schema upgraded by the app up to V7 (baseline-version=0), then the V8+V9+V10+V11 deploy
+    void liveAtV7UpgradesToV12WithExactlyFiveMigrationsAndKeepsEveryRow() throws Exception {
+        // production state: March schema upgraded by the app up to V7 (baseline-version=0), then the V8-V12 deploy
         String url = createDatabase("live_at_v7");
         try (Connection c = conn(url); Statement st = c.createStatement()) {
             st.execute(marchSql());
@@ -163,10 +163,10 @@ class MarchLiveSchemaUpgradePostgresTest {
 
         MigrateResult result = migrate(url);
         assertTrue(result.success);
-        assertEquals(4, result.migrationsExecuted, "only V8, V9, V10 and V11 are pending");
+        assertEquals(5, result.migrationsExecuted, "only V8 to V12 are pending");
 
         try (Connection c = conn(url)) {
-            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11"),
+            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11", "SQL:12"),
                     strings(c, "SELECT type || ':' || version FROM flyway_schema_history ORDER BY installed_rank"));
             assertEquals(0, count(c, "SELECT count(*) FROM flyway_schema_history WHERE NOT success"));
             assertEquals(before, strings(c, "SELECT id || ':' || license_plate || ':' || status FROM parking_records ORDER BY id"));
@@ -187,8 +187,8 @@ class MarchLiveSchemaUpgradePostgresTest {
     }
 
     @Test
-    void liveAtV9UpgradesToV11WithTwoMigrations_foreignPlateFalseOnEveryRow() throws Exception {
-        // production state after the V8+V9 deploy, with data; the V10+V11 deploy adds foreign_plate and foreign_country_code
+    void liveAtV9UpgradesToV12WithThreeMigrations_foreignPlateFalseOnEveryRow() throws Exception {
+        // production state after the V8+V9 deploy, with data; the V10+V11+V12 deploy adds foreign_plate, foreign_country_code and indexes
         String url = createDatabase("live_at_v9");
         try (Connection c = conn(url); Statement st = c.createStatement()) {
             st.execute(marchSql());
@@ -209,10 +209,10 @@ class MarchLiveSchemaUpgradePostgresTest {
 
         MigrateResult result = migrate(url);
         assertTrue(result.success);
-        assertEquals(2, result.migrationsExecuted, "only V10 and V11 are pending");
+        assertEquals(3, result.migrationsExecuted, "only V10, V11 and V12 are pending");
 
         try (Connection c = conn(url); Statement st = c.createStatement()) {
-            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11"),
+            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11", "SQL:12"),
                     strings(c, "SELECT type || ':' || version FROM flyway_schema_history ORDER BY installed_rank"));
             assertEquals(records, strings(c, "SELECT id || ':' || license_plate || ':' || status || ':' || coalesce(fee::text, '-') "
                     + "FROM parking_records ORDER BY id"));
@@ -230,9 +230,9 @@ class MarchLiveSchemaUpgradePostgresTest {
     }
 
     @Test
-    void liveAtV10UpgradesToV11WithOneMigration_countryCodeNullOnEveryRow() throws Exception {
-        // production state after the V10 deploy, with a foreign plate already parked; the V11 deploy adds only
-        // the nullable foreign_country_code
+    void liveAtV10UpgradesToV12WithTwoMigrations_countryCodeNullOnEveryRow() throws Exception {
+        // production state after the V10 deploy, with a foreign plate already parked; the V11+V12 deploy adds only
+        // the nullable foreign_country_code and indexes
         String url = createDatabase("live_at_v10");
         try (Connection c = conn(url); Statement st = c.createStatement()) {
             st.execute(marchSql());
@@ -254,10 +254,10 @@ class MarchLiveSchemaUpgradePostgresTest {
 
         MigrateResult result = migrate(url);
         assertTrue(result.success);
-        assertEquals(1, result.migrationsExecuted, "only V11 is pending");
+        assertEquals(2, result.migrationsExecuted, "only V11 and V12 are pending");
 
         try (Connection c = conn(url); Statement st = c.createStatement()) {
-            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11"),
+            assertEquals(List.of("BASELINE:0", "SQL:1", "SQL:2", "SQL:3", "SQL:4", "SQL:5", "SQL:6", "SQL:7", "SQL:8", "SQL:9", "SQL:10", "SQL:11", "SQL:12"),
                     strings(c, "SELECT type || ':' || version FROM flyway_schema_history ORDER BY installed_rank"));
             assertEquals(records, strings(c, "SELECT id || ':' || license_plate || ':' || status || ':' || foreign_plate "
                     + "FROM parking_records ORDER BY id"));

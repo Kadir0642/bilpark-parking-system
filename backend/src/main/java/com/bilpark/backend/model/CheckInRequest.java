@@ -25,11 +25,4 @@ public class CheckInRequest {
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
-
-    public CheckInRequest(String requestId, String plate, Long parkSpotId, LocalDateTime createdAt) {
-        this.requestId = requestId;
-        this.plate = plate;
-        this.parkSpotId = parkSpotId;
-        this.createdAt = createdAt;
-    }
 }

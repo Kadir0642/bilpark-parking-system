@@ -195,8 +195,8 @@ class TeslimSifirlamaPostgresTest {
         try (ConfigurableApplicationContext second = SpringApplication.run(BackendApplication.class, args)) {
             assertTrue(second.isRunning());
         }
-        // the schema stays at the latest migration (V11), the history is kept
-        assertEquals(11, jdbc.queryForObject("SELECT max(version::int) FROM flyway_schema_history WHERE version IS NOT NULL", Integer.class));
+        // the schema stays at the latest migration (V12), the history is kept
+        assertEquals(12, jdbc.queryForObject("SELECT max(version::int) FROM flyway_schema_history WHERE version IS NOT NULL", Integer.class));
         // the start did not re-seed anything: users still exist, so ADMIN_PASSWORD is not read again
         assertEquals(2, count("users"));
         assertEquals(1, count("audit_logs"));

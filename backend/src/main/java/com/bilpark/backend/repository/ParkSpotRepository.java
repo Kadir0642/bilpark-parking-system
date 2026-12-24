@@ -4,6 +4,7 @@ import com.bilpark.backend.model.ParkSpot;
 import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.model.ParkingStatus;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -25,6 +26,7 @@ public interface ParkSpotRepository extends JpaRepository<ParkSpot, Long>
     */
 
     // 1. Plakaya göre aktif aracı bul. Plaka her zaman PlateNormalizer ile normalize edilmiş gelir.
+    @EntityGraph(attributePaths = "zone", type = EntityGraph.EntityGraphType.LOAD)
     Optional<ParkSpot> findByCurrentPlate(String currentPlate);
 
     // 1.1 Aynı satırı kilitleyerek oku (SELECT ... FOR UPDATE). Giriş, çıkış ve kaçak işlemleri bunu

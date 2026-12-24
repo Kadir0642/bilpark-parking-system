@@ -206,8 +206,9 @@ public class ParkingService
         String plate = PlateNormalizer.normalize(licensePlate, foreignPlate);
         String countryCode = PlateNormalizer.normalizeCountryCode(foreignCountryCode, foreignPlate);
 
+        Zone assigned = null;
         if (isOfficer(actor)) {
-            Zone assigned = requireAssignedZone(actor);
+            assigned = requireAssignedZone(actor);
             if (zoneId == null) {
                 zoneId = assigned.getId();
             } else if (!zoneId.equals(assigned.getId())) {
@@ -244,7 +245,9 @@ public class ParkingService
                 : vehicleType.trim().toUpperCase(Locale.ROOT);
         vehicleTypeService.requireActive(type);
 
-        Zone zone = zoneId != null ? zoneRepository.findById(zoneId).orElse(null) : null;
+        // Görevlinin bölgesi az önce kullanıcısıyla birlikte okundu (zoneId yukarıda onunla eşitlendi)
+        Zone zone = assigned != null ? assigned
+                : zoneId != null ? zoneRepository.findById(zoneId).orElse(null) : null;
 
         ParkSpot newSpot = new ParkSpot(plate, street, type, "Merkez", "Bilecik", side, zone);
         newSpot.setForeignPlate(foreignPlate);
@@ -275,8 +278,7 @@ public class ParkingService
         ParkSpot result = saved != null ? saved : newSpot;
         if (checkInRequestId != null) {
             try {
-                checkInRequestRepository.saveAndFlush(new CheckInRequest(
-                        checkInRequestId, plate, result.getId(), LocalDateTime.now(clock)));
+                checkInRequestRepository.insert(checkInRequestId, plate, result.getId(), LocalDateTime.now(clock));
             } catch (DataIntegrityViolationException e) {
                 // Aynı kimlikle eşzamanlı ikinci istek; bu işlem geri alınır
                 log.info("Concurrent duplicate check-in request id {}", checkInRequestId);

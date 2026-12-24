@@ -3,7 +3,6 @@ package com.bilpark.backend.repository;
 import com.bilpark.backend.model.ParkingRecord;
 import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.model.ParkingStatus;
-import com.bilpark.backend.model.User;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -33,12 +32,27 @@ public interface ParkingRecordRepository extends JpaRepository<ParkingRecord, Lo
     @Query("SELECT COALESCE(SUM(r.fee), 0) FROM ParkingRecord r WHERE r.status = com.bilpark.backend.model.ParkingStatus.PAID AND r.exitTime >= :start AND r.exitTime < :end")
     Double getIncomeByDateRange(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
-    // 2.1 Bir vardiyanın cirosu: o kullanıcının o cihazdan tahsil ettikleri
-    @Query("SELECT COALESCE(SUM(r.fee), 0) FROM ParkingRecord r WHERE r.status = com.bilpark.backend.model.ParkingStatus.PAID AND r.collectedBy = :user AND r.deviceId = :deviceId AND r.exitTime >= :start AND r.exitTime < :end")
-    Double getIncomeByCollectorAndDevice(@Param("user") User user,
-                                         @Param("deviceId") String deviceId,
-                                         @Param("start") LocalDateTime start,
-                                         @Param("end") LocalDateTime end);
+    // 2.0.1 Dört dönemin cirosu tek okumada: tek satır [gün, hafta, ay, yıl], kaydı olmayan dönem null.
+    // [from, to) dört dönemi de kapsamalıdır; başlangıcı bitişinden önce olmayan dönem boştur.
+    @Query("SELECT SUM(r.fee) FILTER (WHERE r.exitTime >= :dayFrom AND r.exitTime < :dayTo), "
+            + "SUM(r.fee) FILTER (WHERE r.exitTime >= :weekFrom AND r.exitTime < :weekTo), "
+            + "SUM(r.fee) FILTER (WHERE r.exitTime >= :monthFrom AND r.exitTime < :monthTo), "
+            + "SUM(r.fee) FILTER (WHERE r.exitTime >= :yearFrom AND r.exitTime < :yearTo) "
+            + "FROM ParkingRecord r WHERE r.status = com.bilpark.backend.model.ParkingStatus.PAID "
+            + "AND r.exitTime >= :from AND r.exitTime < :to")
+    List<Object[]> sumPaidByPeriods(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
+                                    @Param("dayFrom") LocalDateTime dayFrom, @Param("dayTo") LocalDateTime dayTo,
+                                    @Param("weekFrom") LocalDateTime weekFrom, @Param("weekTo") LocalDateTime weekTo,
+                                    @Param("monthFrom") LocalDateTime monthFrom, @Param("monthTo") LocalDateTime monthTo,
+                                    @Param("yearFrom") LocalDateTime yearFrom, @Param("yearTo") LocalDateTime yearTo);
+
+    // 2.1 Vardiyaların cirosu tek sorguda: o kullanıcının o cihazdan, vardiya başından beri tahsil ettikleri.
+    // [vardiya kimliği, ciro] satırları; tahsilatı olmayan vardiya listede yoktur.
+    @Query("SELECT s.id, COALESCE(SUM(r.fee), 0) FROM Shift s JOIN ParkingRecord r "
+            + "ON r.status = com.bilpark.backend.model.ParkingStatus.PAID AND r.collectedBy = s.user "
+            + "AND r.deviceId = s.deviceId AND r.exitTime >= s.startTime AND r.exitTime < :end "
+            + "WHERE s.id IN :shiftIds GROUP BY s.id")
+    List<Object[]> sumPaidByShift(@Param("shiftIds") java.util.Collection<Long> shiftIds, @Param("end") LocalDateTime end);
 
     // 2.2 Araç tipine göre ciro: [kod, ciro, kayıt sayısı] satırları (kod null olabilir)
     @Query("SELECT r.vehicleType, COALESCE(SUM(r.fee), 0), COUNT(r) FROM ParkingRecord r WHERE r.status = com.bilpark.backend.model.ParkingStatus.PAID GROUP BY r.vehicleType")

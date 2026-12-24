@@ -19,13 +19,13 @@ public interface ShiftRepository extends JpaRepository<Shift, Long>, JpaSpecific
     // Bu kullanıcının bu cihazdaki açık vardiyası
     Optional<Shift> findFirstByUserAndDeviceIdAndEndTimeIsNullOrderByStartTimeDesc(User user, String deviceId);
 
-    // Tüm açık vardiyalar (panel için). Kullanıcı sorguda gelir: open-in-view yok, yanıt işlem dışında yazılır.
-    @EntityGraph(attributePaths = "user", type = EntityGraph.EntityGraphType.LOAD)
+    // Tüm açık vardiyalar (panel için). Kullanıcı ve bölgeler sorguda gelir: open-in-view yok, yanıt işlem dışında yazılır.
+    @EntityGraph(attributePaths = {"zone", "user.assignedZone"}, type = EntityGraph.EntityGraphType.LOAD)
     List<Shift> findByEndTimeIsNullOrderByStartTimeAsc();
 
-    // Yönetici vardiya listesi (ShiftService.search): ad soyad için kullanıcı sorguda gelir
+    // Yönetici vardiya listesi (ShiftService.search): bölge ve ad soyad için kullanıcı sorguda gelir
     @Override
-    @EntityGraph(attributePaths = "user", type = EntityGraph.EntityGraphType.LOAD)
+    @EntityGraph(attributePaths = {"zone", "user.assignedZone"}, type = EntityGraph.EntityGraphType.LOAD)
     Page<Shift> findAll(Specification<Shift> spec, Pageable pageable);
 
     // Kullanıcının tüm açık vardiyaları

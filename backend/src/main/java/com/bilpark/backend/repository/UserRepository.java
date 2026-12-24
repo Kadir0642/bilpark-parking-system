@@ -3,6 +3,7 @@ package com.bilpark.backend.repository;
 import com.bilpark.backend.model.Role;
 import com.bilpark.backend.model.User;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -17,6 +18,8 @@ import java.util.Optional;
 
 @Repository
 public interface UserRepository extends JpaRepository<User, Long> {
+    /** With the zone in the same query: every officer request reads its user here (zone access check). */
+    @EntityGraph(attributePaths = "assignedZone", type = EntityGraph.EntityGraphType.LOAD)
     Optional<User> findByUsername(String username);
 
     boolean existsByUsername(String username);

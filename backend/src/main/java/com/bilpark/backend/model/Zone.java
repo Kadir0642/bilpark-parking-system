@@ -3,6 +3,7 @@ package com.bilpark.backend.model;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.BatchSize;
 
 /**
  * Represents a working zone (section) within a street.
@@ -17,6 +18,7 @@ import lombok.NoArgsConstructor;
 @Data
 @NoArgsConstructor
 @Entity
+@BatchSize(size = 100) // zones of a list's rows are read with one query, not one per zone
 @Table(name = "zones",
         uniqueConstraints = @UniqueConstraint(columnNames = {"street", "zone_number"}))
 public class Zone {
