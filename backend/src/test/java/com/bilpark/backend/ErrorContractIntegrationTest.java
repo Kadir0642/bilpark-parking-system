@@ -149,6 +149,37 @@ class ErrorContractIntegrationTest {
                 .andExpect(status().isOk());
     }
 
+    /** Every write endpoint with an empty or wrong body: refused as the caller's mistake (4xx), never a 5xx. */
+    @Test
+    void noWriteEndpointAnswers500ToAnEmptyBody() throws Exception {
+        String adm = admin();
+        String dev = login("gelistirici", "test-developer-pass1");
+        List<String> failures = new ArrayList<>();
+        TreeSet<String> targets = new TreeSet<>();
+        mappings.getHandlerMethods().forEach((info, method) -> {
+            for (RequestMethod m : info.getMethodsCondition().getMethods()) {
+                if (m == RequestMethod.POST || m == RequestMethod.PUT) {
+                    for (String p : info.getPatternValues()) targets.add(m + " " + p);
+                }
+            }
+        });
+        for (String target : targets) {
+            String path = target.substring(target.indexOf(' ') + 1);
+            if (!path.startsWith("/api/") || path.equals("/api/auth/logout")) continue;
+            for (String json : new String[]{"", "{}", "[]", "null", "{\"x\":1}", "\"x\""}) {
+                var req = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(
+                        org.springframework.http.HttpMethod.valueOf(target.substring(0, target.indexOf(' '))),
+                        path.replaceAll("\\{[^}]+}", "0"));
+                req.header("Authorization", path.startsWith("/api/developer") ? dev : adm)
+                        .contentType(MediaType.APPLICATION_JSON).content(json);
+                int status = mvc.perform(req).andReturn().getResponse().getStatus();
+                if (status >= 500) failures.add(status + " " + target + " " + json);
+            }
+        }
+        assertTrue(targets.size() > 20, "endpoints were really found: " + targets.size());
+        assertEquals(List.of(), failures);
+    }
+
     /** Every GET endpoint, with no, garbage and out-of-range parameters: whatever it answers, it is not a 5xx. */
     @Test
     void noReadEndpointAnswers500ToGarbage() throws Exception {

@@ -178,8 +178,23 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, String>> handleIntegrity(DataIntegrityViolationException ex) {
+        // A missing or impossible column value is our bug, not a duplicate: a 409 would drop the queued entry
+        if (isMissingOrInvalidColumn(ex)) return handleGeneric(ex);
         log.warn("Data integrity violation: {}", ErrorLogService.redact(ex.getMostSpecificCause().getMessage()));
         return body(HttpStatus.CONFLICT, ErrorCodes.CONFLICT, CONFLICT_MSG);
+    }
+
+    /** SQLState 23502 = NOT NULL, 23514 (PostgreSQL) / 23513 (H2) = CHECK. */
+    private static boolean isMissingOrInvalidColumn(DataIntegrityViolationException ex) {
+        for (Throwable t = ex; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof SQLException sql && sql.getSQLState() != null) {
+                return switch (sql.getSQLState()) {
+                    case "23502", "23514", "23513" -> true;
+                    default -> false;
+                };
+            }
+        }
+        return false;
     }
 
     @ExceptionHandler({PessimisticLockingFailureException.class,

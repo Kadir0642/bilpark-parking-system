@@ -89,6 +89,31 @@ class GlobalExceptionHandlerTest {
         assertThat(r.getBody()).containsEntry("code", "REPORT_BUSY");
     }
 
+    private static org.springframework.dao.DataIntegrityViolationException integrity(String sqlState) {
+        return new org.springframework.dao.DataIntegrityViolationException("x",
+                new RuntimeException(new java.sql.SQLException("x", sqlState)));
+    }
+
+    @Test
+    void duplicateIsAConflictButAMissingColumnIsAServerError() {
+        for (String state : new String[]{"23505", "23503"}) {
+            assertThat(handler.handleIntegrity(integrity(state)).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        }
+        verify(errorLog, never()).record(any(), anyString());
+        for (String state : new String[]{"23502", "23514"}) {
+            var ex = integrity(state);
+            assertThat(handler.handleIntegrity(ex).getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+            verify(errorLog).record(ex, "INTERNAL_ERROR");
+        }
+    }
+
+    @Test
+    void brokenDatabaseConnectionIsNotMistakenForAClientThatWentAway() {
+        assertUnavailable(handler.handleRuntime(new RuntimeException("x",
+                new java.sql.SQLException("I/O error", "08006", new IOException("Broken pipe")))));
+        assertThat(handler.handleRuntime(new RuntimeException("write", new IOException("Broken pipe")))).isNull();
+    }
+
     @Test
     void otherDatabaseErrorStays500AndRecorded() {
         var ex = new org.springframework.dao.InvalidDataAccessResourceUsageException("bad sql");
