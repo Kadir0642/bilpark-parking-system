@@ -62,10 +62,14 @@ class ServerHardeningIntegrationTest {
 
     /** Raw socket: HTTP clients refuse to send these. */
     private String raw(String target, String accept) throws Exception {
+        return raw(target, accept, null);
+    }
+
+    private String raw(String target, String accept, String token) throws Exception {
         try (Socket s = new Socket("localhost", port)) {
             s.setSoTimeout(10_000);
             s.getOutputStream().write(("GET " + target + " HTTP/1.1\r\nHost: localhost\r\nAccept: " + accept
-                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    + (token != null ? "\r\nAuthorization: " + token : "") + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             return new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         }
     }
@@ -80,6 +84,21 @@ class ServerHardeningIntegrationTest {
         String answer = raw("/api/health", "image/png");
         assertTrue(answer.startsWith("HTTP/1.1 406"), answer);
         assertEquals(before, signals.recentServerErrors());
+    }
+
+    /** The field app logs out on 401, so an error must keep its own status even where JSON was not asked for. */
+    @Test
+    void errorsKeepTheirStatusAndNeverTurnInto401() throws Exception {
+        String token = login("tevfik", "test-officer-pass");
+        String stream = raw("/api/events?since=x", "text/event-stream", token);
+        assertTrue(stream.startsWith("HTTP/1.1 400"), stream);
+        assertTrue(stream.contains("\"code\":\"BAD_REQUEST\""), stream);
+        // refused by the security firewall, before any controller: goes through the container's error page
+        String firewall = raw("/api//parking/spots", "application/json", token);
+        assertTrue(firewall.startsWith("HTTP/1.1 400"), firewall);
+        // the error page itself is not an open endpoint
+        String direct = raw("/error", "application/json");
+        assertTrue(direct.startsWith("HTTP/1.1 401"), direct);
     }
 
     @Test

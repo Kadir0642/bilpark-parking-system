@@ -46,6 +46,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // SSE: the request was authorized when the stream opened; its async dispatches carry no token
                         .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
+                        // The container's internal forward to /error. Refusing it turned every such 4xx / 500 into
+                        // 401 "session expired", and the field app logs out on 401. GET /error itself stays closed.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
 
                         // Public endpoints
                         .requestMatchers(

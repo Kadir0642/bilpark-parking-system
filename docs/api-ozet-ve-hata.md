@@ -99,13 +99,15 @@ Eski sunucu `status` parametresini tanımaz ve karışık son 50 kaydı döndür
 | Veritabanına ulaşılamıyor, geçerli tarife yüklenemiyor | 503 + `Retry-After` | `SERVICE_UNAVAILABLE` | Bekleyip yineler |
 | Beklenmeyen sunucu hatası | **500** | `INTERNAL_ERROR` | Girişi kuyrukta tutar (eskiden `400 BAD_REQUEST` ve ham iç mesaj) |
 
-500 gövdesi her zaman aynıdır, iç mesaj taşımaz:
+500 gövdesi iç mesaj taşımaz. `error` metni genel bir Türkçe cümledir (veritabanı hatasında "Veritabanı hatası oluştu. Lütfen tekrar deneyin."); istemci metne değil koda bakmalıdır:
 
 ```json
 { "error": "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin.", "code": "INTERNAL_ERROR" }
 ```
 
 Benzersizlik çakışması (aynı kayıt zaten var) `409 CONFLICT` olarak kalır.
+
+Hata gövdesi, istek başka bir tür istese de (`Accept: text/event-stream`) JSON'dur ve hata kendi durum koduyla gelir. Eskiden canlı akıştaki bir sunucu hatası istemciye `401` olarak görünebiliyordu; `401` artık yalnız gerçekten geçersiz oturum demektir.
 
 500'ler sunucu günlüğüne ve geliştiricinin hata listesine yazılır: aynı hata sınıfı ve uç için dakikada en çok bir kez, plakalar maskelenerek.
 

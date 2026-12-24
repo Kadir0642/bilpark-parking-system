@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -62,11 +64,19 @@ public class GlobalExceptionHandler {
     static final String UNEXPECTED_MSG = "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin.";
     static final String LOCK_MSG = "Araç aynı anda başka bir cihazda işleniyor, lütfen tekrar deneyin.";
 
+    /**
+     * JSON whatever the Accept header says. Otherwise an error on the live stream (Accept: text/event-stream) cannot
+     * be written, and the client gets the container's error page instead of the real status and code.
+     */
+    private static ResponseEntity.BodyBuilder reply(HttpStatusCode status) {
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON);
+    }
+
     private static ResponseEntity<Map<String, String>> body(HttpStatus status, String code, String message) {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("error", message);
         m.put("code", code);
-        return ResponseEntity.status(status).body(m);
+        return reply(status).body(m);
     }
 
     /**
@@ -80,14 +90,14 @@ public class GlobalExceptionHandler {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("error", Overload.MESSAGE);
         m.put("code", ErrorCodes.SERVICE_UNAVAILABLE);
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        return reply(HttpStatus.SERVICE_UNAVAILABLE)
                 .header("Retry-After", String.valueOf(Overload.RETRY_AFTER_SECONDS)).body(m);
     }
 
     /** Another transaction was in the way and nothing was committed: 503, the client sends the same request again. */
     private static ResponseEntity<Map<String, String>> tryAgain(Throwable ex) {
         log.warn("Transient lock failure, 503: {}", ex.getClass().getSimpleName());
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After", "1")
+        return reply(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After", "1")
                 .body(body(HttpStatus.SERVICE_UNAVAILABLE, ErrorCodes.SERVICE_UNAVAILABLE, LOCK_MSG).getBody());
     }
 
@@ -97,7 +107,7 @@ public class GlobalExceptionHandler {
             Map<String, String> m = new LinkedHashMap<>();
             m.put("error", rl.getMessage());
             m.put("code", rl.getCode());
-            return ResponseEntity.status(rl.getStatus())
+            return reply(rl.getStatus())
                     .header("Retry-After", String.valueOf(rl.getRetryAfterSeconds())).body(m);
         }
         return body(ex.getStatus(), ex.getCode(), ex.getMessage());
@@ -240,7 +250,7 @@ public class GlobalExceptionHandler {
         if (ex instanceof ErrorResponse own && own.getStatusCode().is4xxClientError()) return ownStatus(ex, own);
         errorLogService.record(ex, ErrorCodes.INTERNAL_ERROR);
         if (ex instanceof ErrorResponse own) {
-            return ResponseEntity.status(own.getStatusCode()).headers(own.getHeaders())
+            return reply(own.getStatusCode()).headers(own.getHeaders())
                     .body(body(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.INTERNAL_ERROR, UNEXPECTED_MSG).getBody());
         }
         return body(HttpStatus.INTERNAL_SERVER_ERROR, ErrorCodes.INTERNAL_ERROR, UNEXPECTED_MSG);
@@ -259,6 +269,6 @@ public class GlobalExceptionHandler {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("error", reason == null || reason.isBlank() ? "Geçersiz istek." : reason);
         m.put("code", code);
-        return ResponseEntity.status(own.getStatusCode()).headers(own.getHeaders()).body(m);
+        return reply(own.getStatusCode()).headers(own.getHeaders()).body(m);
     }
 }
