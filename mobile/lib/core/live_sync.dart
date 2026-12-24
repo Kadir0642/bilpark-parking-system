@@ -84,11 +84,20 @@ class LiveSync {
   /// oturum KAPATILMAZ; hata sayılıp beklemeyle yeniden denenir. null: her 401 gerçek sayılır.
   Future<bool> Function()? verifyUnauthorized;
 
+  /// Kısa istekler (/sync) için uygulamanın kalıcı istemcisi; burada kapatılmaz. null: her istekte yeni istemci.
+  /// Akış (/events) her zaman kendi istemcisini kullanır, çünkü durdurmak için kapatılması gerekir.
+  final http.Client Function()? _requestClient;
+
+  /// /sync ağ hatası aldı (yanıt değil): havuzdaki bağlantılar ölmüş olabilir.
+  final void Function()? _onRequestError;
+
   LiveSync({
     required this.apiBase,
     required this.token,
     this.deviceId,
     http.Client Function()? clientFactory,
+    this._requestClient,
+    this._onRequestError,
     this.heartbeatTimeout = const Duration(seconds: 60),
     Duration Function(int attempt)? backoff,
     this.offlineAfterFailures = 3,
@@ -335,7 +344,8 @@ class LiveSync {
 
   /// GET /sync[?since=]. 401 -> _Unauthorized, diğer hatalar _Failure.
   Future<Map<String, dynamic>> _getSync(int? since) async {
-    final client = _newClient();
+    final shared = _requestClient?.call();
+    final client = shared ?? _newClient();
     try {
       final uri = Uri.parse('$apiBase/sync').replace(queryParameters: since == null ? null : {'since': '$since'});
       final req = http.Request('GET', uri)..headers.addAll(await _headers());
@@ -346,8 +356,11 @@ class LiveSync {
       final j = jsonDecode(body);
       if (j is! Map) throw _Failure('sync gövdesi geçersiz');
       return Map<String, dynamic>.from(j);
+    } catch (e) {
+      if (e is! _Failure && e is! _Unauthorized) _onRequestError?.call();
+      rethrow;
     } finally {
-      _release(client);
+      if (shared == null) _release(client);
     }
   }
 
@@ -526,6 +539,8 @@ final LiveSync liveSync = LiveSync(
   apiBase: AppConstants.apiBase,
   token: ApiClient.getToken,
   deviceId: ApiClient.getDeviceId,
+  requestClient: () => ApiClient.httpClient,
+  onRequestError: ApiClient.renewConnections,
   // Aşırı yükte sunucu geçerli oturuma da 401 dönebilir: /me ile teyit edilmeden oturum kapatılmaz
   verifyUnauthorized: ApiClient.sessionIsInvalid,
 )..onUnauthorized = () {

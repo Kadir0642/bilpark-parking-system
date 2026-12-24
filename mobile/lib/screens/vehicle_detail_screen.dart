@@ -57,7 +57,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
     return code == null ? 'Yabancı' : 'Yabancı · $code';
   }
   late final String _type = (widget.vehicle['currentType'] ?? 'SMALL').toString();
-  late final DateTime _entry = DateTime.parse(widget.vehicle['entryTime']).toLocal();
+  late final DateTime? _entry = DateTime.tryParse('${widget.vehicle['entryTime']}')?.toLocal(); // bozuk satırda null
   bool? _hasSub;
   late String _method;
   bool _picked = false;
@@ -77,8 +77,8 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   }
 
   double? _estimateNow() {
-    final t = TariffStore.current.value;
-    return t == null ? null : estimateFee(t, _type, _entry, DateTime.now()).fee;
+    final t = TariffStore.current.value, entry = _entry;
+    return t == null || entry == null ? null : estimateFee(t, _type, entry, DateTime.now()).fee;
   }
 
   @override
@@ -234,8 +234,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.bp;
-    final now = DateTime.now();
-    final diff = now.difference(_entry);
+    final entry = _entry;
     final tariff = TariffStore.current.value;
     final res = _result;
     final isSubPay = _method == 'SUBSCRIPTION';
@@ -279,7 +278,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          '${labelFor(_type)} · $side · Giriş ${formatDayMonth(_entry)} ${formatHm(_entry)}',
+                          '${labelFor(_type)} · $side · Giriş ${entry == null ? '—' : '${formatDayMonth(entry)} ${formatHm(entry)}'}',
                           style: TextStyle(fontSize: 14, color: c.text2),
                         ),
                       ),
@@ -297,7 +296,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
                   Row(
                     children: [
                       Expanded(
-                        child: _tile(c, 'İçeride', formatClock(diff), bg: c.surface, fg: c.text, border: c.border),
+                        child: _tile(c, 'İçeride', entry == null ? '—' : formatClock(DateTime.now().difference(entry)), bg: c.surface, fg: c.text, border: c.border),
                       ),
                       const SizedBox(width: 10),
                       Expanded(

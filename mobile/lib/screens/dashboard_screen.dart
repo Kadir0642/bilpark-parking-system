@@ -4,7 +4,9 @@ import '../core/api_client.dart';
 import '../core/constants.dart';
 import '../core/format.dart';
 import '../core/live_sync.dart';
+import '../core/refresh_coalescer.dart';
 import '../core/spot_events.dart';
+import '../core/spot_list.dart';
 import '../core/tariff.dart';
 import '../core/vehicle_types.dart';
 import '../core/theme.dart';
@@ -57,22 +59,33 @@ class DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    refresh();
+    refresh(vehicleTypes: false); // araç tiplerini açılışta MainContainer yükler
   }
 
   /// Son bilinen içerideki araçlar (sayılar buradan hesaplanır; canlı olaylar buna doğrudan uygulanır).
   List<dynamic> _spots = const [];
   final SpotFetchGuard _guard = SpotFetchGuard();
+  final SingleFlight<void> _statsFlight = SingleFlight(), _summaryFlight = SingleFlight();
+
+  /// Son [refresh] çağrısının hatası (başarılıysa null).
+  ApiException? lastFetchError;
 
   /// [spots]: araç sayıları (GET /parking/filter), [summary]: vardiya özeti (GET /parking/history),
   /// [vehicleTypes]: araç tipi listesi. Canlı olay tazelemeleri yalnızca gerekeni ister; ekrana dönüşte
-  /// hepsi tazelenir.
-  Future<void> refresh({bool spots = true, bool summary = true, bool vehicleTypes = true}) async {
+  /// hepsi tazelenir. [background]: canlı olay kaynaklı; sunucu yoğunken yeniden denenmez.
+  Future<void> refresh({bool spots = true, bool summary = true, bool vehicleTypes = true, bool background = false}) async {
+    ApiException? error;
+    // Bağlantı durumunu canlı senkron bandı gösterir; sayılar son değerde kalır
+    Future<void> quiet(Future<void> f) => f.then((_) {}, onError: (Object e) {
+          if (e is! ApiException) throw e;
+          error = e;
+        });
     await Future.wait([
-      if (spots) _fetchStats(),
-      if (summary) _fetchSummary(),
+      if (spots) quiet(_statsFlight.run(() => _fetchStats(background))),
+      if (summary) quiet(_summaryFlight.run(() => _fetchSummary(background))),
       if (vehicleTypes) VehicleTypeStore.load(),
     ]);
+    lastFetchError = error;
   }
 
   /// Canlı araç olayını sayılara doğrudan uygular (ağ yok). Değişiklik olduysa true.
@@ -92,64 +105,57 @@ class DashboardScreenState extends State<DashboardScreen> {
     subscriberCount = list.where((s) => s['hasSubscription'] == true).length;
   }
 
-  Future<void> _fetchStats() async {
+  Future<void> _fetchStats(bool background) async {
+    if (!mounted) return;
     final id = _guard.begin();
     try {
-      final spots = await ApiClient.get('/parking/filter', query: {'street': widget.streetCode});
-      if (!mounted) {
-        _guard.cancel(id);
-        return;
-      }
-      var list = spots is List ? spots : [];
+      var list = await fetchSpotList(widget.streetCode, background: background);
+      if (!mounted) return;
       // Görevli yalnızca kendi bölgesini görür (harita ekranıyla aynı süzme)
       if (widget.zoneId != null) {
         list = list.where((s) => s['zone'] != null && s['zone']['id'] == widget.zoneId).toList();
       }
       list = _guard.finish(id, list); // çekme sırasında gelen çıkış/giriş olayları yanıta yeniden uygulanır
       setState(() => _setSpots(list));
-    } on ApiException {
-      // Bağlantı durumunu canlı senkron bandı gösterir; sayılar son değerde kalır
     } finally {
       _guard.cancel(id); // finish çağrıldıysa etkisiz; hata yolunda kayıt birikmesin
     }
   }
 
   /// Vardiya özeti, mevcut geçmiş uç noktasından bugünün kayıtlarıyla hesaplanır (yeni API çağrısı yok).
-  Future<void> _fetchSummary() async {
-    try {
-      final data = await ApiClient.get('/parking/history', query: {'street': widget.streetCode});
-      if (!mounted) return;
-      final now = DateTime.now();
-      final user = AppConstants.currentUser;
-      final s = _Summary();
-      for (final r in (data is List ? data : const [])) {
-        if (r is! Map) continue;
-        final z = r['zone'];
-        if (widget.zoneId != null && z is Map && z['id'] != widget.zoneId) continue;
-        final who = r['collectedByUsername'];
-        if (user != null && who is String && who != user) continue;
-        final t = DateTime.tryParse('${r['exitTime'] ?? r['entryTime']}')?.toLocal();
-        if (t == null || t.year != now.year || t.month != now.month || t.day != now.day) continue;
-        final fee = r['fee'] is num ? (r['fee'] as num).toDouble() : 0.0;
-        if (r['status'] == 'RUNAWAY') {
-          s.runawayCount++;
-        } else if (r['status'] == 'PAID') {
-          s.paidCount++;
-          s.collected += fee;
-          switch (r['paymentMethod']) {
-            case 'CASH':
-              s.cash += fee;
-            case 'POS':
-              s.pos += fee;
-            case 'SUBSCRIPTION':
-              s.subscriptionExits++;
-          }
+  /// Alınamazsa kartlarda "-" görünür.
+  Future<void> _fetchSummary(bool background) async {
+    if (!mounted) return;
+    final data = await ApiClient.get('/parking/history', query: {'street': widget.streetCode}, background: background);
+    if (!mounted) return;
+    final now = DateTime.now();
+    final user = AppConstants.currentUser;
+    final s = _Summary();
+    for (final r in (data is List ? data : const [])) {
+      if (r is! Map) continue;
+      final z = r['zone'];
+      if (widget.zoneId != null && z is Map && z['id'] != widget.zoneId) continue;
+      final who = r['collectedByUsername'];
+      if (user != null && who is String && who != user) continue;
+      final t = DateTime.tryParse('${r['exitTime'] ?? r['entryTime']}')?.toLocal();
+      if (t == null || t.year != now.year || t.month != now.month || t.day != now.day) continue;
+      final fee = r['fee'] is num ? (r['fee'] as num).toDouble() : 0.0;
+      if (r['status'] == 'RUNAWAY') {
+        s.runawayCount++;
+      } else if (r['status'] == 'PAID') {
+        s.paidCount++;
+        s.collected += fee;
+        switch (r['paymentMethod']) {
+          case 'CASH':
+            s.cash += fee;
+          case 'POS':
+            s.pos += fee;
+          case 'SUBSCRIPTION':
+            s.subscriptionExits++;
         }
       }
-      setState(() => _summary = s);
-    } on ApiException {
-      // Özet alınamazsa kartlarda "-" görünür; bağlantı durumunu araç sayısı çağrısı belirler
     }
+    setState(() => _summary = s);
   }
 
   @override

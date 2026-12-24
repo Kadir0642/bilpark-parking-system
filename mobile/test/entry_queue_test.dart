@@ -49,7 +49,7 @@ void main() {
     await EntryQueue(send: (_) async => null).enqueue(e);
     // Uygulama kapanıp saatler sonra açıldı; kayıt diskteki saatle geri gelir
     final sent = <Map<String, String>>[];
-    final q2 = EntryQueue(send: (query) async => sent.add(query));
+    final q2 = EntryQueue(send: (query) async => sent.add(query), now: () => tapped.add(const Duration(hours: 5)));
     await q2.load();
     expect(q2.items.value.single.createdAt, tapped);
     await q2.flush();
@@ -158,8 +158,22 @@ void main() {
     expect(results.last.kind, EntryResultKind.sent);
   });
 
-  test('400/403/404/423 rejected sonucu; kayıt çıkar', () async {
-    for (final status in [400, 403, 404, 423]) {
+  test('423 (lisans okunur modda) geçicidir: kayıt kuyrukta kalır, reddedildi sayılmaz', () async {
+    final q = EntryQueue(send: (_) async => throw const ApiException(423, 'READ_ONLY', 'okunur mod'));
+    await q.enqueue(_e('34AAA111', id: 'r1'));
+    final results = <EntrySendResult>[];
+    q.results.listen(results.add);
+    await q.flush();
+    await Future<void>.delayed(Duration.zero);
+    expect(q.items.value.single.requestId, 'r1');
+    expect(q.unsent.items.value, isEmpty);
+    expect(results, isEmpty);
+    expect(q.lastRetryDelay, greaterThanOrEqualTo(EntryQueue.readOnlyWait));
+    q.cancelScheduled();
+  });
+
+  test('400/403/404 rejected sonucu; kayıt çıkar', () async {
+    for (final status in [400, 403, 404]) {
       final q = EntryQueue(send: (_) async => throw ApiException(status, null, 'ret'));
       await q.enqueue(_e('34AAA111'));
       final results = <EntrySendResult>[];

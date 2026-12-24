@@ -49,7 +49,9 @@ Map<String, dynamic> _spot(int n) => {
 
 void main() {
   late List<String> paths;
+  late List<String> startup; // yalnızca açılışta gidenler
   List<Map<String, dynamic>> serverSpots = [];
+  bool busy = false; // sunucu her isteğe 503 verir
   Completer<http.Response>? hold; // bir sonraki /parking/filter yanıtını bekletir
 
   int count(String p) => paths.where((x) => x == p).length;
@@ -65,6 +67,7 @@ void main() {
     paths = [];
     serverSpots = [];
     hold = null;
+    busy = false;
     final prev = FlutterError.onError;
     FlutterError.onError = (d) {
       if (!d.exceptionAsString().contains('overflowed')) prev?.call(d);
@@ -76,6 +79,10 @@ void main() {
         theme: BilParkTheme.light(),
         home: const MainContainer(streetCode: 'TEVFIK_BEY', streetName: 'Tevfik Bey Caddesi'),
       ));
+      // İlk 200 ms: yalnızca ekranların kendi açılış istekleri. /sync yanıtından sonraki tazeleme gerçek saate baktığı
+      // için yavaş makinede araya girebilir; sahte sunucu o yanıtı 300 ms geciktirir.
+      await tester.pump(const Duration(milliseconds: 200));
+      startup = List.of(paths);
       await tester.pump(const Duration(seconds: 7)); // açılış istekleri ve "yeni açıldı" penceresi geçsin
       paths.clear();
       await body();
@@ -86,6 +93,8 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     }, () => MockClient((req) async {
           paths.add(req.url.path.replaceFirst('/api', '')); // sahte sunucu: yalnızca yol sayılır
+          if (req.url.path.endsWith('/sync')) await Future<void>.delayed(const Duration(milliseconds: 300));
+          if (busy) return http.Response('{}', 503, headers: {'retry-after': '1'});
           if (req.url.path.endsWith('/parking/filter') && hold != null) {
             final h = hold!;
             hold = null;
@@ -96,6 +105,31 @@ void main() {
           return http.Response(body, 200, headers: {'content-type': 'application/json; charset=utf-8'});
         }));
   }
+
+  testWidgets('açılışta araç listesi ve araç tipleri birer kez istenir (iki ekran aynı listeyi paylaşır)', (tester) async {
+    await boot(tester, () async {
+      expect(startup.where((p) => p == '/parking/filter'), hasLength(1));
+      expect(startup.where((p) => p == '/vehicle-types'), hasLength(1));
+      final map = tester.state<ParkingMapScreenState>(find.byType(ParkingMapScreen, skipOffstage: false));
+      expect(map.lastFetchError, isNull);
+    });
+  });
+
+  testWidgets('olay tazelemesi 503 alınca hemen yinelenmez; unutulmaz, 8-16 sn sonra bir kez daha denenir', (tester) async {
+    await boot(tester, () async {
+      busy = true;
+      liveSync.debugDeliver(_entered(1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(count('/parking/filter'), 1);
+      await tester.pump(const Duration(seconds: 6));
+      expect(count('/parking/filter'), 1); // eski davranış: 3 yineleme
+      busy = false;
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(count('/parking/filter'), 2);
+    });
+  });
 
   testWidgets('30 giriş olayı: liste yerelde güncellenir (ağ yok), sunucu okuması birleşir, geçmiş/araç tipi çekilmez', (tester) async {
     await boot(tester, () async {

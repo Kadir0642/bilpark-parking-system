@@ -4,15 +4,18 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../core/constants.dart';
 import '../core/entry_queue.dart';
+import '../core/exit_journal.dart';
 import '../core/format.dart';
 import '../core/license.dart';
 import '../core/live_sync.dart';
 import '../core/plate.dart';
 import '../core/refresh_coalescer.dart';
 import '../core/spot_events.dart';
+import '../core/spot_list.dart';
 import '../core/tariff.dart';
 import '../core/theme.dart';
 import '../core/vehicle_types.dart';
+import '../widgets/attention_bar.dart';
 import '../widgets/bp_header.dart';
 import '../widgets/bp_snack.dart';
 import '../widgets/connection_banner.dart';
@@ -24,44 +27,6 @@ import '../widgets/search_field.dart';
 import '../widgets/status_badge.dart';
 import 'plate_scanner_screen.dart';
 import 'vehicle_detail_screen.dart';
-
-enum _ActionKind {
-  checkOut('Ödeme'),
-  runaway('Kaçak'),
-  checkIn('Giriş'); // yalnızca kuyruktan düşen girişin hatası için; yeniden denenmez
-
-  final String label;
-  const _ActionKind(this.label);
-}
-
-class _PendingAction {
-  final String plate;
-  final _ActionKind kind;
-  final String? method; // CASH | POS | SUBSCRIPTION (yalnızca ödeme)
-  final double amount;
-  final DateTime createdAt = DateTime.now();
-  Timer? timer;
-  bool sent = false; // true: istek yola çıktı, artık geri alınamaz
-
-  _PendingAction(this.plate, this.kind, this.method, this.amount);
-}
-
-class _FailedAction {
-  final String plate;
-  final _ActionKind kind;
-  final String? method;
-  final double amount;
-  final DateTime time;
-  final String message;
-  final String? code;
-  final int? statusCode;
-
-  _FailedAction(this.plate, this.kind, this.method, this.amount, this.time, this.message, this.code, this.statusCode);
-
-  // Ağ/sunucu hatası ve kilit çakışması tekrar denenebilir; "zaten işlendi", "abonelik yok" gibi iş kuralı hataları denenemez
-  // 423 READ_ONLY dahil diğer 4xx hataları tekrar denenemez
-  bool get retryable => kind != _ActionKind.checkIn && (statusCode == null || statusCode! >= 500 || statusCode == 429 || code == 'CONFLICT');
-}
 
 class ParkingMapScreen extends StatefulWidget {
   /// Sunucudaki cadde kodu (TEVFIK_BEY ...)
@@ -87,17 +52,24 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   // Kendi işlemlerimizin (giriş, çıkış, kuyruktan gönderim) yenilemeleri: art arda gelenler en çok 1,5 sn
   // aralıkla tek GET /parking/filter olur (kuyruk boşalırken her kayıt için ayrı istek gitmez).
   late final RefreshCoalescer _refresher = RefreshCoalescer(
-      action: fetchActiveVehicles, lead: const Duration(milliseconds: 300), window: const Duration(milliseconds: 1500));
+      action: () async {
+        await fetchActiveVehicles(background: true);
+        RefreshDeferred.throwIfBusy(lastFetchError);
+      },
+      lead: const Duration(milliseconds: 300),
+      window: const Duration(milliseconds: 1500));
   final SpotFetchGuard _guard = SpotFetchGuard();
+  final SingleFlight<void> _flight = SingleFlight(); // liste okumaları üst üste binmez
+
+  /// Son liste okumasının hatası (başarılıysa null).
+  ApiException? lastFetchError;
   /// Testlerde sahte saat için (üretimde DateTime.now).
   @visibleForTesting
   static DateTime Function() clockNow = DateTime.now;
   DateTime? _lastFetch; // son GET /parking/filter başlangıcı (aynı anda gelen yinelenen yenilemeyi atlamak için)
   StreamSubscription<EntrySendResult>? _queueSub;
+  StreamSubscription<ExitEvent>? _exitSub;
   final GlobalKey _actionsKey = GlobalKey(); // alttaki düğme sütunu: bildirimler bunun üstünde kalır
-  bool _failedExpanded = true;
-  final Map<String, _PendingAction> _pending = {};
-  final List<_FailedAction> _failed = [];
 
   final TextEditingController _search = TextEditingController();
   bool _sortLongest = false;
@@ -120,10 +92,12 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     // yalnızca görünen ekran yenilenir (applyEvent / fetchActiveVehicles).
     TariffStore.current.addListener(_onTariff);
     _queueSub = entryQueue.results.listen(_onQueueResult);
-    entryQueue.items.addListener(_onQueueItems);
+    entryQueue.items.addListener(_onPendingWork);
+    _exitSub = exitJournal.events.listen(_onExitEvent);
+    exitJournal.items.addListener(_onPendingWork);
   }
 
-  void _onQueueItems() {
+  void _onPendingWork() {
     if (mounted) setState(() {});
   }
 
@@ -153,49 +127,53 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   void dispose() {
     _refresher.dispose();
     _queueSub?.cancel();
-    entryQueue.items.removeListener(_onQueueItems);
+    entryQueue.items.removeListener(_onPendingWork);
+    _exitSub?.cancel();
+    exitJournal.items.removeListener(_onPendingWork);
     TariffStore.current.removeListener(_onTariff);
     _clock?.cancel();
     _pendingTick?.cancel();
     _search.dispose();
-    // Ekran kapanırken bekleyen işlemler SESSİZCE DÜŞÜRÜLMEZ, hemen gönderilir: görevli onay vermişti ve
-    // tahsilat/kaçak kaydı kaybolursa kasa ile saha uyuşmaz. (UI yok; sonuç sunucu kaydında görünür.)
-    for (final p in _pending.values.toList()) {
-      if (!p.sent) {
-        p.timer?.cancel();
-        _execute(p);
-      }
-    }
+    // Bekleyen ödeme/kaçak bu ekrana bağlı değildir: exitJournal geri alma süresini kendisi yürütür ve gönderir.
     super.dispose();
   }
 
   // --- API İŞLEMLERİ ---
   /// [minAge]: son çekme bundan yeniyse sunucuya gitmez (kendi işlemimizin yenilemesi ile olay yenilemesi çakışınca).
   /// Dönüş: istek gerçekten yapıldı mı (false: [minAge] yüzünden atlandı; çağıran isterse yeniden zamanlar).
-  Future<bool> fetchActiveVehicles({bool userTriggered = false, Duration? minAge}) async {
+  /// [background]: canlı olay kaynaklı tazeleme; sunucu yoğunken yeniden denenmez.
+  Future<bool> fetchActiveVehicles({bool userTriggered = false, Duration? minAge, bool background = false}) async {
     final last = _lastFetch;
     if (minAge != null && last != null && clockNow().difference(last) < minAge) return false;
+    try {
+      await _flight.run(() => _fetchOnce(background));
+      lastFetchError = null;
+    } on ApiException catch (e) {
+      lastFetchError = e;
+      // Bağlantı durumunu canlı senkron bandı gösterir; yalnızca kullanıcı işleminden sonraki hata bildirilir
+      if (userTriggered && mounted && !e.isUnauthorized) {
+        _showSnack('Liste yenilenemedi: ${e.message}', tone: BadgeTone.danger);
+      }
+    }
+    return true;
+  }
+
+  Future<void> _fetchOnce(bool background) async {
+    if (!mounted) return;
     _lastFetch = clockNow();
     final id = _guard.begin();
     try {
-      final data = await ApiClient.get('/parking/filter', query: {'street': _backendStreetEnum});
-      if (!mounted) return true;
-      var list = data is List ? data : <dynamic>[];
+      var list = await fetchSpotList(_backendStreetEnum, background: background);
+      if (!mounted) return;
       if (widget.zoneId != null) {
         list = list.where((spot) => spot['zone'] != null && spot['zone']['id'] == widget.zoneId).toList();
       }
       // Çekme sırasında gelen çıkış/giriş olayları yanıta yeniden uygulanır (çıkan araç canlanmasın)
       final reconciled = _guard.finish(id, list);
       setState(() => activeVehicles = reconciled);
-    } on ApiException catch (e) {
-      // Bağlantı durumunu canlı senkron bandı gösterir; yalnızca kullanıcı işleminden sonraki hata bildirilir
-      if (userTriggered && mounted && !e.isUnauthorized) {
-        _showSnack('Liste yenilenemedi: ${e.message}', tone: BadgeTone.danger);
-      }
     } finally {
       _guard.cancel(id);
     }
-    return true;
   }
 
   void _showSnack(String msg, {BadgeTone? tone, Duration duration = const Duration(seconds: 4), SnackBarAction? action}) {
@@ -233,45 +211,47 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
       return;
     }
     // Çevrimdışıysa ya da önde bekleyen kayıt varsa sıra bozulmasın diye doğrudan kuyruğa
-    if (liveSync.status.value == LiveStatus.offline || entryQueue.items.value.isNotEmpty) {
-      await _queueEntry(entry);
+    if (liveSync.status.value == LiveStatus.offline || entryQueue.hasEntriesAhead) {
+      if (await entryQueue.enqueue(entry)) {
+        _queuedSnack(entry.plate);
+        // Zamanlanmış bir bekleme (503 sonrası) varsa ona uyulur, yoksa hemen başlanır
+        entryQueue.flushLater(maxJitter: Duration.zero);
+      } else {
+        _showSnack('${entry.plate} zaten beklemede.', tone: BadgeTone.danger);
+      }
       return;
     }
-    try {
-      final data = await ApiClient.post('/parking/check-in', query: entry.toQuery());
-      _showSnack('${entry.plate} sokağa eklendi.', tone: BadgeTone.success);
-      scheduleRefresh();
-      _warnDebt(entry.plate, data);
-    } on ApiException catch (e) {
-      if (e.isUnauthorized) return;
-      // Ağ/zaman aşımı ya da sunucu yoğun (503/429): AYNI requestId ile kuyruğa; istek ulaşmışsa sunucu tekrarı
-      // çift kayıt yapmaz. Kuyruk bekleyip (üstel bekleme + Retry-After) kendiliğinden yeniden dener.
-      if (e.statusCode == null || e.isBusy) {
-        await _queueEntry(entry, failure: e);
-        return;
-      }
-      // 409 ALREADY_PARKED / 400 INVALID_PLATE: sunucunun mesajı olduğu gibi gösterilir
-      _showSnack(e.message, tone: BadgeTone.danger, duration: const Duration(seconds: 6));
-      if (e.code == 'ALREADY_PARKED') scheduleRefresh();
-      // Tip tarifede pasifleşmiş/bilinmiyor: liste tazelenir, görevli güncel seçeneklerle tekrar dener
-      if (e.code == 'VEHICLE_TYPE_INACTIVE' || e.code == 'UNKNOWN_VEHICLE_TYPE') VehicleTypeStore.load();
+    // Önce diske yazılır, sonra gönderilir. Geçici hatada AYNI requestId ile kuyrukta kalır: istek ulaşmışsa
+    // sunucu tekrarı çift kayıt yapmaz.
+    final r = await entryQueue.submit(entry);
+    switch (r.kind) {
+      case DirectKind.sent:
+        _showSnack('${entry.plate} sokağa eklendi.', tone: BadgeTone.success);
+        scheduleRefresh();
+        _warnDebt(entry.plate, r.body);
+      case DirectKind.queued:
+        if (r.error!.isUnauthorized) return; // giriş ekranına dönülüyor; kayıt yeniden girişte gönderilir
+        _queuedSnack(entry.plate, readOnly: r.error!.isReadOnly);
+      case DirectKind.duplicate:
+        _showSnack('${entry.plate} zaten beklemede.', tone: BadgeTone.danger);
+      case DirectKind.rejected:
+        final e = r.error!;
+        // 409 ALREADY_PARKED / 400 INVALID_PLATE: sunucunun mesajı olduğu gibi gösterilir
+        _showSnack(e.message, tone: BadgeTone.danger, duration: const Duration(seconds: 6));
+        if (e.code == 'ALREADY_PARKED') scheduleRefresh();
+        // Tip tarifede pasifleşmiş/bilinmiyor: liste tazelenir, görevli güncel seçeneklerle tekrar dener
+        if (e.code == 'VEHICLE_TYPE_INACTIVE' || e.code == 'UNKNOWN_VEHICLE_TYPE') VehicleTypeStore.load();
     }
   }
 
-  /// [failure]: doğrudan gönderimin az önce aldığı hata (ağ/503/429). Verilmişse kuyruk hemen yeniden denemez;
-  /// üstel bekleme ve Retry-After'a göre zamanlar. Verilmemişse (çevrimdışı / önde kayıt var) zamanlanmış bir
-  /// bekleme varsa ona uyulur, yoksa hemen başlanır. Zamanlanmış beklemeyi bozan flush() kullanılmaz.
-  Future<void> _queueEntry(PendingEntry entry, {ApiException? failure}) async {
-    final ok = await entryQueue.enqueue(entry);
-    if (!ok) {
-      _showSnack('${entry.plate} zaten beklemede.', tone: BadgeTone.danger);
-      return;
-    }
-    _showSnack('${entry.plate} bağlantı gelince gönderilecek (beklemede).');
-    if (failure != null) {
-      entryQueue.retryLater(retryAfter: failure.retryAfter);
+  void _queuedSnack(String plate, {bool readOnly = false}) {
+    if (!entryQueue.stored) {
+      _showSnack('$plate telefona yazılamadı. Gönderilene kadar uygulamayı açık tutun.',
+          duration: const Duration(seconds: 10));
+    } else if (readOnly) {
+      _showSnack('$plate beklemede. Lisans yenilenince gönderilecek.');
     } else {
-      entryQueue.flushLater(maxJitter: Duration.zero);
+      _showSnack('$plate bağlantı gelince gönderilecek (beklemede).');
     }
   }
 
@@ -283,26 +263,23 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
 
   /// Kuyruktan giden kayıtların sonucu (bağlantı gelince arka planda gönderilenler).
   void _onQueueResult(EntrySendResult r) {
-    if (!mounted || r.entry.street != _backendStreetEnum || r.entry.zoneId != widget.zoneId) return;
+    if (!mounted) return;
     final plate = r.entry.plate;
+    final mine = r.entry.street == _backendStreetEnum && r.entry.zoneId == widget.zoneId;
     switch (r.kind) {
       case EntryResultKind.sent:
+        if (!mine) return;
         _showSnack('$plate sokağa eklendi.', tone: BadgeTone.success);
         scheduleRefresh();
         _warnDebt(plate, r.body);
       case EntryResultKind.conflict || EntryResultKind.rejected:
-        final why = (r.message ?? 'Sunucu reddetti').replaceFirst(RegExp(r'[.\s]+$'), '');
-        final text = '$plate kaydedilemedi: $why. Kayıt kuyruktan çıkarıldı.';
-        setState(() => _failed.insert(
-            0, _FailedAction(plate, _ActionKind.checkIn, null, 0, DateTime.now(), text, null, r.kind == EntryResultKind.conflict ? 409 : 400)));
-        _showSnack(text, tone: BadgeTone.danger, duration: const Duration(seconds: 12));
-        scheduleRefresh();
+        // Kayıt "gönderilemeyenler" listesinde duruyor ve üstteki bantta görünüyor (hangi caddede olursa olsun)
+        _showSnack('$plate girişi sisteme geçmedi. Üstteki sarı banda dokunun.', duration: const Duration(seconds: 7));
+        if (mine) scheduleRefresh();
     }
   }
 
   // --- GERİ ALINABİLİR İŞLEMLER (Ödeme Al / Kaçtı) ---
-  static const Duration _undoWindow = Duration(seconds: 5);
-
   /// Tarifeden canlı tahmin; tarife yoksa null.
   double? _estimate(String type, DateTime entry) {
     final t = TariffStore.current.value;
@@ -312,17 +289,15 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   /// Detay sayfasında yöntem seçilip "Ödemeyi al" basıldığında: sayfa onay özetidir, ayrı diyalog yoktur.
   /// [amount] detay sayfasının gösterdiği sunucu tutarıdır (abonelikte 0).
   void _payFromDetail(dynamic vehicle, String method, double amount) {
-    final String plate = vehicle['currentPlate'];
-    if (!mounted || _pending.containsKey(plate)) return;
-    _schedule(plate, _ActionKind.checkOut, method, amount);
+    if (mounted) _schedule(vehicle, ExitKind.checkOut, method, amount);
   }
 
   Future<void> _requestRunaway(dynamic vehicle) async {
     final String plate = vehicle['currentPlate'];
-    if (!mounted || _pending.containsKey(plate)) return;
+    if (!mounted || exitJournal.openFor(plate, vehicle['entryTime']) != null) return;
     final type = vehicle['currentType'] ?? 'SMALL';
-    final entry = DateTime.parse(vehicle['entryTime']).toLocal();
-    final debt = _estimate(type, entry);
+    final entry = DateTime.tryParse('${vehicle['entryTime']}')?.toLocal();
+    final debt = entry == null ? null : _estimate(type, entry);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -340,21 +315,35 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
       ),
     );
     if (ok != true || !mounted) return;
-    _schedule(plate, _ActionKind.runaway, null, debt ?? 0);
+    _schedule(vehicle, ExitKind.runaway, null, debt ?? 0);
   }
 
-  /// İşlem 5 sn BEKLETİLİR; ancak süre dolunca sunucuya gider. "Geri al" zamanlayıcıyı iptal eder, hiçbir şey gönderilmez.
-  void _schedule(String plate, _ActionKind kind, String? method, double amount) {
-    if (_pending.containsKey(plate)) return; // aynı işlem iki kez tetiklenemez
-    final p = _PendingAction(plate, kind, method, amount);
-    p.timer = Timer(_undoWindow, () => _execute(p));
-    setState(() => _pending[plate] = p);
-    _ensurePendingTick();
+  /// İşlem günlüğe yazılır ve 5 sn BEKLETİLİR; ancak süre dolunca sunucuya gider. "Geri al" ile hiçbir şey gönderilmez.
+  Future<void> _schedule(dynamic vehicle, ExitKind kind, String? method, double amount) async {
+    final intent = ExitIntent(
+      kind: kind,
+      plate: vehicle['currentPlate'],
+      foreign: vehicle['foreignPlate'] == true,
+      countryCode: parseCountryCode(vehicle['foreignCountryCode']),
+      method: method,
+      amount: amount,
+      spotId: (vehicle['id'] as num?)?.toInt(),
+      entryTime: vehicle['entryTime']?.toString(),
+      username: AppConstants.currentUser,
+    );
+    final stored = await exitJournal.begin(intent);
+    if (stored == null) {
+      _showSnack('${formatPlate(intent.plate)} için bir işlem sürüyor. Sonucunu bekleyin.');
+    } else if (!stored) {
+      _showSnack('${formatPlate(intent.plate)} işlemi telefona yazılamadı. Sonucu görene kadar uygulamayı açık tutun.',
+          duration: const Duration(seconds: 7));
+    }
+    if (mounted) _ensurePendingTick();
   }
 
   void _ensurePendingTick() {
     _pendingTick ??= Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || !_pending.values.any((p) => !p.sent)) {
+      if (!mounted || exitJournal.waiting.isEmpty) {
         t.cancel();
         _pendingTick = null;
       }
@@ -362,58 +351,40 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     });
   }
 
-  void _undo(String plate) {
-    final p = _pending[plate];
+  Future<void> _undo(ExitIntent i) async {
     // İstek yola çıktıysa artık geri alınamaz
-    if (p == null || p.sent) return;
-    p.timer?.cancel();
+    if (await exitJournal.undo(i.id)) _showSnack('${formatPlate(i.plate)}: ${i.kind.label} iptal edildi.');
+  }
+
+  /// Ödeme/kaçak sonucu. Kesinleşmeyen işlem günlükte kalır ve üstteki bantta görünür.
+  void _onExitEvent(ExitEvent e) {
     if (!mounted) return;
-    setState(() => _pending.remove(plate));
-    _showSnack('${formatPlate(plate)}: ${p.kind.label} iptal edildi.');
-  }
-
-  Future<void> _execute(_PendingAction p) async {
-    p.sent = true;
-    try {
-      if (p.kind == _ActionKind.checkOut) {
-        final data = await ApiClient.post('/parking/check-out', query: {
-          'plate': p.plate,
-          if (p.method != null) 'paymentMethod': p.method!,
-        });
-        final fee = (data is Map && data['fee'] is num) ? data['fee'] as num : p.amount;
-        final method = (data is Map ? data['paymentMethod'] as String? : null) ?? p.method;
-        _showSnack('${formatPlate(p.plate)} çıkış yapıldı — ${formatMoney(fee)} (${methodLabel(method)})', tone: BadgeTone.success);
-      } else {
-        final data = await ApiClient.post('/parking/runaway', query: {'plate': p.plate});
-        final debt = (data is Map && data['debt'] is num) ? data['debt'] as num : p.amount;
-        _showSnack('${formatPlate(p.plate)} kaçak olarak işaretlendi — borç ${formatMoney(debt)}', tone: BadgeTone.danger);
-      }
-      scheduleRefresh();
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      if (!e.isUnauthorized) {
-        // Ödeme/kaçak asla kuyruğa alınmaz: bağlantı yoksa bunu açıkça söyle
-        final msg = e.statusCode == null
-            ? 'Bağlantı yok: ${p.kind == _ActionKind.checkOut ? 'ödeme' : 'kaçak kaydı'} kaydedilmedi. '
-                'Ödeme ve kaçak işlemleri bekletilmez; bağlantı gelince tekrar deneyin.'
-            : e.message;
-        setState(() => _failed.insert(0, _FailedAction(p.plate, p.kind, p.method, p.amount, DateTime.now(), msg, e.code, e.statusCode)));
-        _showSnack('${formatPlate(p.plate)}: $msg', tone: BadgeTone.danger, duration: const Duration(seconds: 7));
-      }
-      // Araç başka bir işlemle kapandıysa liste eskimiştir
-      if (e.code == 'ALREADY_PROCESSED' || e.code == 'VEHICLE_NOT_FOUND') scheduleRefresh();
-    } finally {
-      if (mounted) setState(() => _pending.remove(p.plate));
+    final i = e.intent;
+    final plate = formatPlate(i.plate);
+    final body = e.body;
+    switch (e.kind) {
+      case ExitEventKind.saved when i.kind == ExitKind.checkOut:
+        final fee = (body is Map && body['fee'] is num) ? body['fee'] as num : i.amount;
+        final method = (body is Map ? body['paymentMethod'] as String? : null) ?? i.method;
+        _showSnack('$plate çıkış yapıldı — ${formatMoney(fee)} (${methodLabel(method)})', tone: BadgeTone.success);
+      case ExitEventKind.saved:
+        final debt = (body is Map && body['debt'] is num) ? body['debt'] as num : i.amount;
+        _showSnack('$plate kaçak olarak işaretlendi — borç ${formatMoney(debt)}', tone: BadgeTone.danger);
+      case ExitEventKind.confirmed:
+        _showSnack('$plate: ${i.kind == ExitKind.checkOut ? 'ödeme' : 'kaçak kaydı'} sisteme geçmiş, işlem tamam.',
+            tone: BadgeTone.success);
+      case ExitEventKind.problem:
+        final pay = i.kind == ExitKind.checkOut;
+        final text = switch (i.state) {
+          ExitState.unknown when pay => 'Ödemenin sonucu doğrulanamadı, kontrol ediliyor. Yeniden ödeme almayın.',
+          ExitState.unknown => 'Kaçak kaydının sonucu doğrulanamadı, kontrol ediliyor.',
+          ExitState.notSaved => '${pay ? 'Ödeme' : 'Kaçak kaydı'} henüz sisteme geçmedi. Üstteki sarı banda dokunun.',
+          _ => 'Araç başka bir işlemle çıkmış. Üstteki sarı banda dokunun.',
+        };
+        _showSnack('$plate: $text', duration: const Duration(seconds: 7));
     }
-  }
-
-  void _retry(_FailedAction f) {
-    final p = _PendingAction(f.plate, f.kind, f.method, f.amount);
-    setState(() {
-      _failed.remove(f);
-      _pending[f.plate] = p;
-    });
-    _execute(p); // kullanıcı işlemi zaten onaylamıştı: tekrar denemede bekleme yok
+    // Sonuç belirsizse okuma da büyük olasılıkla başarısız olur; diğer durumlarda liste eskimiştir
+    if (i.state != ExitState.unknown || e.kind != ExitEventKind.problem) scheduleRefresh();
   }
 
   // --- ARAÇ GİRİŞİ (alt sayfa) ---
@@ -462,7 +433,7 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(BpSize.rMd), side: BorderSide(color: c.warning, width: 2)),
         child: InkWell(
           customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(BpSize.rMd)),
-          onTap: () => _showSnack('Bağlantı gelince gönderilecek'),
+          onTap: Attention.open,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 104),
             child: Padding(
@@ -500,14 +471,15 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     if (vehicle == null) return const SizedBox.shrink();
     if (vehicle is PendingEntry) return _buildQueuedCard(vehicle);
     final c = context.bp;
-    final String plate = vehicle['currentPlate'];
-    final entry = DateTime.parse(vehicle['entryTime']).toLocal();
-    final inside = DateTime.now().difference(entry);
-    final isLong = inside >= _longStay;
-    final isPending = _pending.containsKey(plate);
+    final plate = '${vehicle['currentPlate'] ?? '-'}';
+    final entry = DateTime.tryParse('${vehicle['entryTime']}')?.toLocal(); // bozuk satır kartı düşürmesin
+    final inside = entry == null ? null : DateTime.now().difference(entry);
+    final isLong = inside != null && inside >= _longStay;
+    final open = exitJournal.openFor(plate, vehicle['entryTime']);
+    final isPending = open != null;
     final isSub = vehicle['hasSubscription'] == true;
     final debt = vehicle['accumulatedDebt'];
-    final est = isSub ? 0.0 : _estimate((vehicle['currentType'] ?? 'SMALL').toString(), entry);
+    final est = isSub ? 0.0 : entry == null ? null : _estimate((vehicle['currentType'] ?? 'SMALL').toString(), entry);
     final feeText = isSub ? 'Abone' : (est == null ? '—' : formatMoney(est));
 
     // Öncelik: bekleyen işlem > abone > uzun kalış
@@ -524,7 +496,9 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(BpSize.rMd), side: BorderSide(color: border, width: 2)),
           child: InkWell(
             customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(BpSize.rMd)),
-            onTap: isPending ? null : () => showSpotDetails(vehicle),
+            onTap: open == null
+                ? () => showSpotDetails(vehicle)
+                : (open.state == ExitState.unknown ? Attention.open : null),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 104),
               child: Padding(
@@ -552,7 +526,7 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
                       textBaseline: TextBaseline.alphabetic,
                       children: [
                         Flexible(
-                          child: Text(formatDurationText(inside),
+                          child: Text(inside == null ? '—' : formatDurationText(inside),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: durColor)),
@@ -566,7 +540,9 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
                     if (isPending || (debt is num && debt > 0) || isSub) ...[
                       const SizedBox(height: 6),
                       Wrap(spacing: 4, runSpacing: 4, children: [
-                        if (isPending) const StatusBadge('Ödeme sürüyor', tone: BadgeTone.warning),
+                        if (open != null)
+                          StatusBadge(open.state == ExitState.unknown ? 'Kontrol ediliyor' : 'Ödeme sürüyor',
+                              tone: BadgeTone.warning),
                         if (debt is num && debt > 0) StatusBadge('Eski borç ${formatMoney(debt)}', tone: BadgeTone.danger),
                         if (isSub) const StatusBadge('Abone', tone: BadgeTone.sub),
                       ]),
@@ -584,14 +560,10 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
   // Gönderilmeyi bekleyen işlemler (5 sn içinde geri alınabilir): koyu bilgi çubuğu
   Widget _buildPendingBars() {
     final c = context.bp;
-    final waiting = _pending.values.where((p) => !p.sent).toList();
+    final waiting = exitJournal.waiting.toList();
     if (waiting.isEmpty) return const SizedBox.shrink();
     return Column(
       children: waiting.map((p) {
-        final left = max(0, (_undoWindow.inMilliseconds - DateTime.now().difference(p.createdAt).inMilliseconds + 999) ~/ 1000);
-        final what = p.kind == _ActionKind.checkOut
-            ? 'Ödeme ${formatMoney(p.amount)} ${methodLabel(p.method)}'
-            : 'Kaçak ${formatMoney(p.amount)}';
         return Container(
           margin: const EdgeInsets.only(top: 8),
           padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
@@ -599,89 +571,17 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
           child: Row(
             children: [
               Expanded(
-                child: Text('${formatPlate(p.plate)} · $what · $left sn', style: TextStyle(color: c.bg, fontSize: 15)),
+                child: Text('${formatPlate(p.plate)} · ${p.summary} · ${exitJournal.secondsLeft(p.id)} sn', style: TextStyle(color: c.bg, fontSize: 15)),
               ),
               TextButton(
                 style: TextButton.styleFrom(foregroundColor: c.bg),
-                onPressed: () => _undo(p.plate),
+                onPressed: () => _undo(p),
                 child: const Text('Geri al', style: TextStyle(decoration: TextDecoration.underline, fontWeight: FontWeight.w800)),
               ),
             ],
           ),
         );
       }).toList(),
-    );
-  }
-
-  // Sunucunun reddettiği / ulaşamadığımız işlemler
-  Widget _buildFailedPanel() {
-    if (_failed.isEmpty) return const SizedBox.shrink();
-    final c = context.bp;
-    return Container(
-      width: double.infinity,
-      color: c.dangerSoft,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            onTap: () => setState(() => _failedExpanded = !_failedExpanded),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: BpSize.tap),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Icon(Icons.error_outline, color: c.onDangerSoft, size: 20),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text('Başarısız işlemler (${_failed.length})',
-                          style: TextStyle(color: c.onDangerSoft, fontWeight: FontWeight.w700, fontSize: 15)),
-                    ),
-                    Icon(_failedExpanded ? Icons.expand_less : Icons.expand_more, color: c.onDangerSoft),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_failedExpanded)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 240),
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                children: _failed.map(_buildFailedRow).toList(),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFailedRow(_FailedAction f) {
-    final c = context.bp;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 6),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-                '${formatPlate(f.plate)} · ${f.kind.label}${f.method != null ? ' (${methodLabel(f.method)})' : ''} · ${formatHm(f.time)}',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-            const SizedBox(height: 2),
-            Text(f.message, style: TextStyle(color: c.danger, fontSize: 14)),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (f.retryable && !_pending.containsKey(f.plate))
-                  TextButton(onPressed: () => _retry(f), child: const Text('Tekrar dene')),
-                TextButton(onPressed: () => setState(() => _failed.remove(f)), child: const Text('Kapat')),
-              ],
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -759,7 +659,10 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    LiveConnectionBanner(pending: _pending.length),
+                    LiveConnectionBanner(
+                        pending: exitJournal.items.value
+                            .where((i) => i.state == ExitState.waiting || i.state == ExitState.sending)
+                            .length),
                     const SizedBox(height: 10),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -800,7 +703,6 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
                   ],
                 ),
               ),
-              _buildFailedPanel(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                 child: Row(

@@ -35,6 +35,9 @@ class AppInfo {
     return _loading ??= _load();
   }
 
+  /// Görünen sürüm, derleme numarasıyla ("1.0.1+10"); okunamazsa null.
+  static Future<String?> version() async => (await headers())['X-App-Version'];
+
   static Future<Map<String, String>> _load() async {
     final h = <String, String>{};
     try {
