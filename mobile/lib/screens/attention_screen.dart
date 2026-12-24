@@ -78,15 +78,15 @@ class _AttentionScreenState extends State<AttentionScreen> {
   Future<void> _checkExit(ExitIntent i) => _run(i.id, () async {
         await exitJournal.check(i.id);
         final now = exitJournal.items.value.where((x) => x.id == i.id).firstOrNull;
-        if (now?.state == ExitState.unknown) _snack('Sunucuya ulaşılamadı. Bağlantı gelince yeniden bakılacak.');
-        if (now == null) _snack('${formatPlate(i.plate)}: işlem sunucuda kayıtlı, tamam.');
+        if (now?.state == ExitState.unknown) _snack('Şu an bağlantı yok. Bağlantı gelince kendiliğinden bakılacak.');
+        if (now == null) _snack('${formatPlate(i.plate)}: işlem sisteme geçmiş, tamam.');
       });
 
   Future<void> _retryExit(ExitIntent i) => _run(i.id, () async {
         final r = await exitJournal.retry(i.id,
             confirmAmount: (fee) => _ask(
                 'Tutar değişmiş',
-                'Aldığınız ${formatMoney(i.amount)}, sunucudaki tutar şu an ${formatMoney(fee)}. '
+                'Siz ${formatMoney(i.amount)} aldınız, sistemdeki tutar şimdi ${formatMoney(fee)}. '
                     '${formatMoney(fee)} olarak kaydedilsin mi?',
                 'Kaydet'));
         final now = exitJournal.items.value.where((x) => x.id == i.id).firstOrNull;
@@ -94,7 +94,7 @@ class _AttentionScreenState extends State<AttentionScreen> {
           case RetryOutcome.sent when now == null:
             _snack('${formatPlate(i.plate)}: işlem kaydedildi.');
           case RetryOutcome.unreachable:
-            _snack('Sunucuya ulaşılamadı, işlem gönderilmedi. Biraz sonra yeniden deneyin.');
+            _snack('Şu an bağlantı yok. Biraz sonra yeniden basın.');
           default:
         }
       });
@@ -104,8 +104,8 @@ class _AttentionScreenState extends State<AttentionScreen> {
           final ok = await _ask(
               'Listeden kaldırılsın mı?',
               i.state == ExitState.unknown
-                  ? 'Bu işlemin sunucuda kayıtlı olup olmadığı henüz bilinmiyor.'
-                  : 'Bu işlem sunucuda kayıtlı değil.',
+                  ? 'Bu işlemin sisteme geçip geçmediği henüz bilinmiyor.'
+                  : 'Bu işlem sisteme geçmedi. Kaldırırsanız bir daha gösterilmez.',
               'Kaldır');
           if (!ok) return;
         }
@@ -115,10 +115,10 @@ class _AttentionScreenState extends State<AttentionScreen> {
   Widget _exitCard(ExitIntent i) {
     final busy = _busy.contains(i.id);
     final other = _otherUser(i.username);
-    final text = switch (i.state) {
-      ExitState.unknown => 'Sonucu henüz bilinmiyor. Sunucudan kontrol ediliyor.',
-      _ => i.message ?? '',
-    };
+    // Başkasının işlemini bu kullanıcı kaydedemez: tahsilat yanlış kişiye yazılır
+    final text = other != null && i.state == ExitState.notSaved
+        ? 'Bu işlem henüz sisteme geçmedi. $other giriş yapınca tamamlayabilir.'
+        : i.explanation;
     return _card(
       key: ValueKey('exit-${i.id}'),
       plate: PlateBadge(i.plate, foreign: i.foreign, countryCode: i.countryCode),
@@ -141,12 +141,12 @@ class _AttentionScreenState extends State<AttentionScreen> {
 
   // --- Gönderilemeyen giriş ---
   Future<void> _retryUnsent(UnsentEntry u) => _run(u.id, () async {
-        if (!await entryQueue.requeue(u)) _snack('${formatPlate(u.entry.plate)} zaten beklemede ya da telefona yazılamadı.');
+        if (!await entryQueue.requeue(u)) _snack('${formatPlate(u.entry.plate)} şu an gönderilemedi. Biraz sonra yeniden basın.');
       });
 
   Future<void> _dismissUnsent(UnsentEntry u) => _run(u.id, () async {
         if (!u.alreadyInside &&
-            !await _ask('Listeden kaldırılsın mı?', 'Bu araç sunucuda kayıtlı değil. Kaldırırsanız gönderilmez.', 'Kaldır')) {
+            !await _ask('Listeden kaldırılsın mı?', 'Bu giriş sisteme geçmedi. Kaldırırsanız bir daha gösterilmez.', 'Kaldır')) {
           return;
         }
         if (!await unsentEntries.dismiss(u)) _snack(_notRemoved);
@@ -159,7 +159,7 @@ class _AttentionScreenState extends State<AttentionScreen> {
       key: ValueKey('unsent-${u.id}'),
       plate: PlateBadge(e.plate, foreign: e.foreign, countryCode: e.foreignCountryCode),
       title: 'Giriş · ${_when(e.createdAt)}',
-      text: '${u.alreadyInside ? 'Yeni giriş açılmadı' : 'Kaydedilemedi'}: ${u.reason}',
+      text: u.reason,
       other: _otherUser(e.username),
       busy: busy,
       buttons: [
@@ -174,7 +174,7 @@ class _AttentionScreenState extends State<AttentionScreen> {
   // --- Kuyruktaki giriş ---
   Future<void> _deleteQueued(PendingEntry e) => _run(e.requestId, () async {
         final ok = await _ask(
-            'Bekleyen giriş silinsin mi?', '${formatPlate(e.plate)} girişi sunucuya gönderilmeyecek.', 'Sil');
+            'Bekleyen giriş silinsin mi?', '${formatPlate(e.plate)} girişi sisteme gönderilmeyecek.', 'Sil');
         if (!ok) return;
         switch (await entryQueue.discard(e.requestId)) {
           case DiscardResult.done:
@@ -195,10 +195,11 @@ class _AttentionScreenState extends State<AttentionScreen> {
       plate: PlateBadge(e.plate, foreign: e.foreign, countryCode: e.foreignCountryCode),
       title: 'Giriş · ${_when(e.createdAt)}',
       text: old
-          ? 'Bu giriş 24 saattir bekliyor. Şimdi gönderilirse giriş saati şu an olarak yazılır.'
+          ? 'Bu giriş bir günden eski. Araç hâlâ buradaysa “Şimdi gönder”e, gittiyse “Sil”e basın. '
+              'Gönderirseniz giriş saati şimdiki saat olur.'
           : other != null
-              ? 'Bu kullanıcı giriş yapınca gönderilecek.'
-              : 'Bağlantı gelince kendiliğinden gönderilecek.',
+              ? '$other giriş yapınca kendiliğinden gönderilecek.'
+              : 'Bağlantı gelince kendiliğinden gönderilecek. Beklemeniz yeterli.',
       other: other,
       busy: busy,
       buttons: [

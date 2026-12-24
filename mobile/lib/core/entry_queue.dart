@@ -414,6 +414,7 @@ class EntryQueue {
     items.value = [...items.value, e];
     if (!await _persist()) {
       items.value = items.value.where((x) => x.requestId != e.requestId).toList();
+      await _persist(); // sonradan yeniden yazılacak içerik de geri alınmış hâl olsun
       return false;
     }
     await unsent.remove(u.id);
@@ -470,6 +471,8 @@ class EntryQueue {
         sentAny = true;
         _failStreak = 0;
         await remove(e.requestId);
+        // Listeye yazılıp kuyruktan silinemeden uygulama öldüyse kayıt iki yerdedir; artık kabul edildi
+        await unsent.remove(e.requestId);
         _emit(EntrySendResult(EntryResultKind.sent, e, body: body));
       } on ApiException catch (ex) {
         final s = ex.statusCode;

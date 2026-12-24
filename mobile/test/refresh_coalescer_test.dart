@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bilpark/core/live_sync.dart';
@@ -136,6 +137,72 @@ void main() {
         expect(runs, 2);
         c.dispose();
       });
+    });
+  });
+
+  group('üst üste binmeme', () {
+    test('20 sn süren yenileme sırasında 30 istek: aynı anda tek çalışma, bitince bir kez daha', () {
+      fakeAsync((async) {
+        var running = 0, maxRunning = 0, runs = 0;
+        final c = RefreshCoalescer(action: () async {
+          runs++;
+          running++;
+          if (running > maxRunning) maxRunning = running;
+          await Future<void>.delayed(const Duration(seconds: 20));
+          running--;
+        });
+        for (var i = 0; i < 30; i++) {
+          c.request();
+          async.elapse(const Duration(milliseconds: 500));
+        }
+        expect(runs, 1); // 15 sn geçti, ilki hâlâ sürüyor
+        async.elapse(const Duration(seconds: 60));
+        expect(maxRunning, 1);
+        expect(runs, 2);
+        c.dispose();
+      });
+    });
+
+    test('RefreshDeferred: yenileme unutulmaz, en erken istenen süre sonra bir kez denenir', () {
+      fakeAsync((async) {
+        var runs = 0;
+        final c = RefreshCoalescer(action: () async {
+          if (++runs == 1) throw const RefreshDeferred(Duration(seconds: 12));
+        });
+        c.request();
+        async.elapse(const Duration(seconds: 12));
+        expect(runs, 1);
+        async.elapse(const Duration(seconds: 1));
+        expect(runs, 2);
+        async.elapse(const Duration(minutes: 1));
+        expect(runs, 2);
+        c.dispose();
+      });
+    });
+
+    test('SingleFlight: süren okuma varken gelen çağrılar tek ek okumaya iner ve son sonucu alır', () async {
+      final f = SingleFlight<int>();
+      final gates = [Completer<int>(), Completer<int>()];
+      var calls = 0;
+      Future<int> body() => gates[calls++].future;
+      final a = f.run(body), b = f.run(body), c = f.run(body);
+      expect(calls, 1);
+      gates[0].complete(1);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 2); // üst üste değil, arka arkaya
+      gates[1].complete(2);
+      expect(await Future.wait([a, b, c]), [2, 2, 2]);
+      expect(calls, 2);
+    });
+
+    test('SingleFlight: hata bekleyen herkese gider, sonraki çağrı yeniden çalışır', () async {
+      final f = SingleFlight<int>();
+      final gate = Completer<int>();
+      final a = f.run(() => gate.future), b = f.run(() async => 9);
+      gate.completeError(StateError('x'));
+      await expectLater(a, throwsStateError);
+      await expectLater(b, throwsStateError);
+      expect(await f.run(() async => 5), 5);
     });
   });
 

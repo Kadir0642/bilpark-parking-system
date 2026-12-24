@@ -39,9 +39,9 @@ class Attention {
     final checking = exits.where((i) => i.state == ExitState.unknown).length;
     final todo = unsentEntries.items.value.length + oldEntries.length + exits.length - checking;
     if (DurableList.writeFailed.value) {
-      return 'Telefon hafızasına yazılamıyor. Bekleyen işlem bitene kadar uygulamayı kapatmayın.';
+      return 'Bir kayıt telefona yazılamadı. Lütfen uygulamayı açık tutun.';
     }
-    if (todo > 0) return '$todo kayda bakmanız gerekiyor';
+    if (todo > 0) return 'Bakmanız gereken $todo kayıt var';
     if (checking > 0) return '$checking işlemin sonucu kontrol ediliyor';
     return null;
   }

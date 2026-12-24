@@ -61,7 +61,7 @@ class ExitIntent {
   final DateTime createdAt; // UTC
   final ExitState state;
 
-  /// Görevliye gösterilen açıklama (unknown/notSaved/closedElsewhere).
+  /// Bu duruma özgü açıklama; yoksa [explanation] genel metni verir.
   final String? message;
 
   /// notSaved iken yeniden göndermek anlamlı mı?
@@ -107,6 +107,20 @@ class ExitIntent {
   /// "Ödeme ₺50 Nakit" / "Kaçak ₺50"
   String get summary =>
       kind == ExitKind.checkOut ? 'Ödeme ${formatMoney(amount)} ${methodLabel(method)}' : 'Kaçak ${formatMoney(amount)}';
+
+  /// Görevliye gösterilen tek cümle: ne oldu, ne yapmalı.
+  String get explanation {
+    final pay = kind == ExitKind.checkOut;
+    return switch (state) {
+      ExitState.unknown =>
+        pay ? 'Sonucu kontrol ediliyor. Yeniden ödeme almayın.' : 'Sonucu kontrol ediliyor. Beklemeniz yeterli.',
+      ExitState.notSaved => message ??
+          (pay
+              ? 'Ödeme henüz sisteme geçmedi. “Ödemeyi kaydet” düğmesine basın.'
+              : 'Kaçak kaydı henüz sisteme geçmedi. “Kaçak kaydet” düğmesine basın.'),
+      _ => message ?? '',
+    };
+  }
 
   // Diskte yalnızca kesinleşen durumlar ayrılır; bekleyen/yolda/belirsiz olan her şey 'open' yazılır,
   // açılışta "sonucu belirsiz" olarak geri gelir.
@@ -290,7 +304,9 @@ class ExitJournal {
   }
 
   Future<void> _single(String id, Future<void> Function() work) =>
-      _running[id] ??= work().whenComplete(() => _running.remove(id));
+      _running[id] ??= work().whenComplete(() {
+        _running.remove(id); // değeri DÖNDÜRME: whenComplete dönen Future'ı bekler, o da bu işin kendisidir
+      });
 
   /// Geri alma süresini beklemeden gönderir.
   Future<void> sendNow(String id) => _single(id, () async {
@@ -317,10 +333,9 @@ class ExitJournal {
         _scheduleCheck(gone ? Duration.zero : (ex.retryAfter ?? firstCheckDelay));
         return;
       }
+      final again = s == 401 || s == 429 || ex.code == 'CONFLICT'; // geçici: genel metin "kaydet" düğmesini gösterir
       final next = sending._with(
-          state: ExitState.notSaved,
-          message: s == 401 ? 'Oturum kapandığı için kaydedilmedi.' : ex.message,
-          retryable: s == 401 || s == 423 || s == 429 || ex.code == 'CONFLICT');
+          state: ExitState.notSaved, message: again ? null : ex.message, retryable: again || s == 423);
       await _update(next);
       _emit(ExitEventKind.problem, next);
     }
@@ -363,7 +378,7 @@ class ExitJournal {
   /// Tek kaydı sunucudan sorar; ulaşılamazsa durum değişmez.
   Future<void> check(String id) => _single(id, () async {
         final i = _find(id);
-        if (i == null) return;
+        if (i == null || (i.state != ExitState.unknown && i.state != ExitState.notSaved)) return;
         try {
           await _resolve(i, await _currentStay(i));
         } on ApiException {
@@ -388,9 +403,7 @@ class ExitJournal {
       if (i.state == ExitState.notSaved) return; // nedeni zaten biliniyor
       final next = i._with(
           state: ExitState.notSaved,
-          message: i.entry == null
-              ? 'Araç hâlâ içeride görünüyor. Araç detayından yeniden işlem yapın.'
-              : 'Araç hâlâ içeride; ${i.kind == ExitKind.checkOut ? 'ödeme' : 'kaçak kaydı'} sunucuda yok.',
+          message: i.entry == null ? 'Bu işlem sisteme geçmedi. Araca dokunup işlemi yeniden yapın.' : null,
           retryable: i.entry != null);
       await _update(next);
       _emit(ExitEventKind.problem, next);
@@ -424,16 +437,16 @@ class ExitJournal {
       (i.username == null || rec['collectedByUsername'] == i.username);
 
   static String _closedText(Map? rec) {
-    if (rec == null) return 'Araç içeride değil, bu işlemin kaydı da bulunamadı. Geçmiş ekranından bakın.';
+    if (rec == null) return 'Araç içeride değil, çıkış kaydı da bulunamadı. Yöneticinize haber verin.';
     final t = DateTime.tryParse('${rec['exitTime']}');
     final who = rec['collectedByUsername'];
     final how = switch (rec['status']) {
-      'PAID' => 'ödeme alınarak',
-      'RUNAWAY' => 'kaçak olarak',
-      _ => 'girişi iptal edilerek',
+      'PAID' => 'Bu araç ödeme alınarak çıkarılmış',
+      'RUNAWAY' => 'Bu araç kaçak olarak çıkarılmış',
+      _ => 'Bu aracın girişi iptal edilmiş',
     };
-    return 'Araç${t == null ? '' : ' ${formatHm(t)} saatinde'} $how çıkarılmış${who == null ? '' : ' ($who)'}. '
-        'Sizin işleminiz ayrıca kaydedilmedi.';
+    final detail = [?who, if (t != null) formatHm(t)].join(', ');
+    return '$how${detail.isEmpty ? '' : ' ($detail)'}. Siz de ödeme aldıysanız yöneticinize haber verin.';
   }
 
   /// Görevlinin isteğiyle yeniden gönderir. Önce aracın aynı kalışta içeride olduğu doğrulanır. Sunucunun şimdiki

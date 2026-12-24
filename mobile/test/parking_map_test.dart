@@ -221,4 +221,25 @@ void main() {
       await _teardown(tester);
     }, fake.client);
   });
+
+  testWidgets('E) giriş saati bozuk ya da eksik satır ekranı düşürmez; diğer kartlar ve detay açılır', (tester) async {
+    _setup(tester, w: 1080); // test yazı tipi geniştir, dar ekran taşması bu testin konusu değil
+    final fake = _Fake();
+    fake.spots.addAll([
+      {'currentPlate': '34BOZ001', 'currentType': 'SMALL', 'entryTime': null, 'side': 'LEFT'},
+      {'currentPlate': '34BOZ002', 'currentType': 'SMALL', 'entryTime': 'dün', 'side': 'RIGHT'},
+      {'currentPlate': '34ABC123', 'currentType': 'SMALL', 'entryTime': DateTime.now().toIso8601String(), 'side': 'LEFT'},
+    ]);
+    await http.runWithClient(() async {
+      await tester.pumpWidget(_host());
+      await _pumpFor(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(PlateBadge), findsNWidgets(3));
+      await tester.tap(find.text('34 BOZ 001'));
+      await _pumpFor(tester, 600);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Araç detayı'), findsOneWidget);
+      await _teardown(tester);
+    }, fake.client);
+  });
 }
