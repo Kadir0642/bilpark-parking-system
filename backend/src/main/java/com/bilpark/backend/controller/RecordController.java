@@ -2,11 +2,14 @@ package com.bilpark.backend.controller;
 
 import com.bilpark.backend.common.ApiException;
 import com.bilpark.backend.common.DeviceIds;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.ErrorCodes;
+import com.bilpark.backend.common.Paging;
 import com.bilpark.backend.model.User;
 import com.bilpark.backend.repository.UserRepository;
 import com.bilpark.backend.service.ParkingService;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -72,13 +75,12 @@ public class RecordController {
                 ? LocalDateTime.of(2000, 1, 1, 0, 0) : parse(from, "from").atStartOfDay();
         LocalDateTime end = to == null || to.isBlank()
                 ? LocalDateTime.of(2100, 1, 1, 0, 0) : parse(to, "to").plusDays(1).atStartOfDay();
-        int s = Math.max(1, Math.min(size, 200));
-        int p = Math.max(0, page);
-        Page<Map<String, Object>> result = parkingService.listCancelled(start, end, p, s);
+        PageRequest paging = Paging.of(page, size);
+        Page<Map<String, Object>> result = parkingService.listCancelled(start, end, paging.getPageNumber(), paging.getPageSize());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("content", result.getContent());
-        body.put("page", p);
-        body.put("size", s);
+        body.put("page", paging.getPageNumber());
+        body.put("size", paging.getPageSize());
         body.put("totalElements", result.getTotalElements());
         body.put("totalPages", result.getTotalPages());
         return body;
@@ -86,7 +88,7 @@ public class RecordController {
 
     private static LocalDate parse(String s, String name) {
         try {
-            return LocalDate.parse(s.trim());
+            return Days.parse(s);
         } catch (DateTimeParseException e) {
             throw ApiException.badRequest(ErrorCodes.VALIDATION_ERROR,
                     "Geçersiz tarih (" + name + "): yyyy-MM-dd biçiminde olmalıdır.");

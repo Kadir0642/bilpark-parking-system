@@ -7,6 +7,7 @@ import com.bilpark.backend.common.ApiException;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.model.User;
 import com.bilpark.backend.repository.UserRepository;
+import com.bilpark.backend.service.RecordSummaryService;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.Principal;
@@ -24,9 +25,12 @@ public class MeController {
     private final PasswordService passwordService;
     private final CustomUserDetailsService userDetailsService;
     private final JwtUtil jwtUtil;
+    private final RecordSummaryService summaries;
 
     public MeController(UserRepository userRepository, PasswordService passwordService,
-                        CustomUserDetailsService userDetailsService, JwtUtil jwtUtil) {
+                        CustomUserDetailsService userDetailsService, JwtUtil jwtUtil,
+                        RecordSummaryService summaries) {
+        this.summaries = summaries;
         this.userRepository = userRepository;
         this.passwordService = passwordService;
         this.userDetailsService = userDetailsService;
@@ -45,6 +49,12 @@ public class MeController {
         m.put("zoneName", u.getAssignedZone() != null ? u.getAssignedZone().getZoneName() : null);
         m.put("passwordChangedAt", u.getPasswordChangedAt());
         return m;
+    }
+
+    /** What this officer / admin collected and reported today, summed by the database. */
+    @GetMapping("/summary")
+    public RecordSummaryService.DaySummary summary(Principal principal) {
+        return summaries.today(principal.getName());
     }
 
     /** Changes the own password. All older tokens stop working, so a fresh token is returned. */

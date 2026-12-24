@@ -46,6 +46,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // SSE: the request was authorized when the stream opened; its async dispatches carry no token
                         .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
+                        // The container's internal forward to /error. Refusing it turned every such 4xx / 500 into
+                        // 401 "session expired", and the field app logs out on 401. GET /error itself stays closed.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
 
                         // Public endpoints
                         .requestMatchers(
@@ -73,6 +76,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/parking/bi/**").hasRole("ADMIN")
                         .requestMatchers("/api/parking/income/**").hasRole("ADMIN")
+
+                        // Operational figures: not for the developer role
+                        .requestMatchers("/api/me/summary").hasAnyRole("ADMIN", "OFFICER")
 
                         // Every logged-in role: own account, license status, logout
                         .requestMatchers("/api/me", "/api/me/**", "/api/license/status", "/api/auth/logout").authenticated()
@@ -112,6 +118,9 @@ public class SecurityConfig {
         // Browsers hide non-safelisted response headers from cross-origin JS: the citizen page reads Retry-After
         // (429 countdown, 503 retry) and the panel reads Content-Disposition (report file name)
         configuration.setExposedHeaders(List.of("Retry-After", "Content-Disposition"));
+        // The panel is on another origin: without this the browser repeats the OPTIONS request every few seconds.
+        // 7200 s is the most Chrome accepts.
+        configuration.setMaxAge(7200L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);

@@ -1,6 +1,7 @@
 package com.bilpark.backend.report;
 
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.model.Street;
 import com.bilpark.backend.model.StreetLocation;
@@ -57,7 +58,7 @@ public class ReportSupport {
     private static LocalDate date(String name, String v) {
         if (v == null || v.isBlank()) throw bad("'" + name + "' tarihi zorunludur (yyyy-MM-dd).");
         try {
-            return LocalDate.parse(v.trim());
+            return Days.parse(v);
         } catch (DateTimeParseException e) {
             throw bad("'" + name + "' tarihi yyyy-MM-dd biçiminde olmalı.");
         }

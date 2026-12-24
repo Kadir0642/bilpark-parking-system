@@ -113,7 +113,7 @@ class ConcurrentCheckoutPostgresTest {
                     () -> parkingService.checkOutVehicle(plate, PaymentMethod.CASH, actor, "dev-A"),
                     () -> parkingService.checkOutVehicle(plate, PaymentMethod.POS, actor, "dev-B"));
             assertOneWinnerOneConflict(res);
-            assertEquals(1, recordRepository.findByLicensePlateContainingOrderByEntryTimeDesc(plate).size());
+            assertEquals(1, recordRepository.findTop200ByLicensePlateContainingOrderByEntryTimeDesc(plate).size());
             assertTrue(spotRepository.findByCurrentPlate(plate).isEmpty());
         }
     }
@@ -128,7 +128,7 @@ class ConcurrentCheckoutPostgresTest {
                     () -> parkingService.checkOutVehicle(plate, PaymentMethod.CASH, actor, "dev-A"),
                     () -> parkingService.markAsRunaway(plate, actor, "dev-B"));
             assertOneWinnerOneConflict(res);
-            assertEquals(1, recordRepository.findByLicensePlateContainingOrderByEntryTimeDesc(plate).size());
+            assertEquals(1, recordRepository.findTop200ByLicensePlateContainingOrderByEntryTimeDesc(plate).size());
             assertTrue(spotRepository.findByCurrentPlate(plate).isEmpty());
         }
     }

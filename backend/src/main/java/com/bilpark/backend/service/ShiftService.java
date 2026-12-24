@@ -3,14 +3,15 @@ package com.bilpark.backend.service;
 import com.bilpark.backend.audit.AuditService;
 import com.bilpark.backend.common.ApiException;
 import com.bilpark.backend.common.ErrorCodes;
+import com.bilpark.backend.common.Paging;
 import com.bilpark.backend.model.AuditAction;
 import com.bilpark.backend.model.Role;
 import com.bilpark.backend.model.Shift;
 import com.bilpark.backend.model.User;
 import com.bilpark.backend.repository.ShiftRepository;
+import com.bilpark.backend.repository.UserRepository;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -36,14 +37,17 @@ import java.util.Optional;
 public class ShiftService {
 
     private final ShiftRepository shiftRepository;
+    private final UserRepository userRepository;
     private final Clock clock;
     private final AuditService auditService;
 
     /** End of the working day (working hours 08:00-22:00): forgotten shifts are closed at this time. */
     public static final LocalTime WORK_END = LocalTime.of(22, 0);
 
-    public ShiftService(ShiftRepository shiftRepository, Clock clock, AuditService auditService) {
+    public ShiftService(ShiftRepository shiftRepository, UserRepository userRepository, Clock clock,
+                        AuditService auditService) {
         this.shiftRepository = shiftRepository;
+        this.userRepository = userRepository;
         this.clock = clock;
         this.auditService = auditService;
     }
@@ -52,6 +56,8 @@ public class ShiftService {
     @Transactional
     public Shift openShift(User user, String deviceId) {
         if (user == null || user.getRole() != Role.OFFICER) return null;
+        // One login at a time per officer: a double tap waits here and then finds the shift the first one opened
+        userRepository.findByIdForUpdate(user.getId());
         LocalDateTime now = LocalDateTime.now(clock);
 
         // Tek açık vardiya: bu memurun başka cihazlarda kalmış açık vardiyalarını kapat
@@ -170,8 +176,7 @@ public class ShiftService {
             if (userId != null) ps.add(cb.equal(root.get("user").get("id"), userId));
             return cb.and(ps.toArray(new Predicate[0]));
         };
-        int sz = Math.max(1, Math.min(size, 200));
-        return shiftRepository.findAll(spec, PageRequest.of(Math.max(0, page), sz,
+        return shiftRepository.findAll(spec, Paging.of(page, size,
                 Sort.by(Sort.Direction.DESC, "startTime").and(Sort.by(Sort.Direction.DESC, "id"))));
     }
 }

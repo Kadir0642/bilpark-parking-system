@@ -2,7 +2,7 @@
 
 Bu dosya, repoda çalışan her yapay zeka agent'ının tek kaynağıdır (Claude Code okur; diğer agent'lar için bkz. AGENTS.md). Yöntem (orkestrasyon) agent'ın skill'indedir; bu dosya yalnızca BilPark'a özgü bilgiyi taşır. Kısa tutulur.
 
-**Durum (26 Kasım 2026):** canlıda; main `0b017c8`; Flyway canlıda V9, main'de V11.
+**Durum (26 Kasım 2026):** canlıda; main `0b017c8`; Flyway canlıda V9, main'de V12.
 
 ## 1. Ürün ve parçalar
 Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, vardiya, abonelik, borç sorgusu).
@@ -33,6 +33,7 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 - Commit mesajı Türkçe; sonuna imza satırı: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (kullanılan modele göre ad değişir). PR gövdesi `🤖 Generated with [Claude Code](https://claude.com/claude-code)` ile biter.
 - Şema değişikliği yeni Flyway migration'ıdır; uygulanmış olan asla düzenlenmez. Davranış değişikliğine test eklenir.
 - Ücretli hiçbir şey (hesap, plan, satın alma) kullanıcı onayı olmadan kullanılmaz.
+- Hata kodu para demektir: saha uygulaması kuyruktaki girişi 4xx'te siler, 5xx'te tutar. Beklenmeyen hata 4xx'e çevrilmez, istemcinin hatası okunduğu yerde `ApiException` ile 400 yapılır (`docs/api-ozet-ve-hata.md`). Para toplamı sınırlı listeden değil SQL'den gelir.
 - Kabuk komutlarında ters tırnak kullanma. Sahte sırlar `test-secret-…` önekiyle başlar.
 - Raporlar Türkçe ve kısa; test sayıları açık yazılır.
 
@@ -53,8 +54,8 @@ Açık hava otopark takip sistemi (plaka girişi/çıkışı, tarife, tahsilat, 
 İlk geçiş ayrıntıları: `docs/1-kasim-canliya-gecis.md`. Mobil değişiklikler APK ile gider, deploy gerektirmez.
 
 ## 6. Numara kaydı
-- Main'de uygulanmış son Flyway migration: V11 (yabancı plaka ülke kodu). Canlıda uygulanmış: V9.
-- Sıradaki boş numara: V12. Numaralar brief'te önceden dağıtılır; kullanılmazsa sıradaki iş alır.
+- Main'de uygulanmış son Flyway migration: V12 (`parking_records` dizinleri). Canlıda uygulanmış: V9.
+- Sıradaki boş numara: V13. Numaralar brief'te önceden dağıtılır; kullanılmazsa sıradaki iş alır.
 - Yeni migration eklenince bu bölüm ve Durum satırı aynı PR'da güncellenir.
 
 ## 7. Herkese açıklık kuralları

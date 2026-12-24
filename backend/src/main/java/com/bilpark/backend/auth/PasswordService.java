@@ -76,10 +76,10 @@ public class PasswordService {
             throw weak("Yeni şifre mevcut şifreyle aynı olamaz.");
         }
         validate(user.getUsername(), newPassword);
-        apply(user, newPassword);
-        auditService.logAs(user, AuditAction.PASSWORD_CHANGED, "User", user.getId(),
-                user.getUsername() + " kendi şifresini değiştirdi", null, null);
-        return user;
+        User saved = apply(user, newPassword, user.getPassword());
+        auditService.logAs(saved, AuditAction.PASSWORD_CHANGED, "User", saved.getId(),
+                saved.getUsername() + " kendi şifresini değiştirdi", null, null);
+        return saved;
     }
 
     /**
@@ -90,15 +90,26 @@ public class PasswordService {
     @Transactional
     public User resetPassword(User target, String newPassword, AuditAction action, String summary) {
         validate(target.getUsername(), newPassword);
-        apply(target, newPassword);
-        loginRateLimiter.clear(target.getUsername());
-        auditService.log(action, "User", target.getId(), summary, null, Map.of("username", target.getUsername()));
-        return target;
+        User saved = apply(target, newPassword, null);
+        loginRateLimiter.clear(saved.getUsername());
+        auditService.log(action, "User", saved.getId(), summary, null, Map.of("username", saved.getUsername()));
+        return saved;
     }
 
-    private void apply(User user, String newPassword) {
-        user.setPassword(passwordEncoder.encode(newPassword));
-        user.setPasswordChangedAt(LocalDateTime.now(clock));
-        userRepository.save(user);
+    /**
+     * The given user may have been read long ago (BCrypt takes seconds on the small host), so the password is set on a
+     * fresh, locked copy: an admin's change of the active flag, role or zone in between survives.
+     * expectedHash != null: refused when somebody replaced the password meanwhile (the "current password" is no longer it).
+     */
+    private User apply(User user, String newPassword, String expectedHash) {
+        String hash = passwordEncoder.encode(newPassword); // slow, so before the lock
+        User fresh = userRepository.findByIdForUpdate(user.getId())
+                .orElseThrow(() -> ApiException.notFound(ErrorCodes.NOT_FOUND, "Kullanıcı bulunamadı."));
+        if (expectedHash != null && !expectedHash.equals(fresh.getPassword())) {
+            throw ApiException.badRequest(ErrorCodes.PASSWORD_MISMATCH, "Mevcut şifre hatalı.");
+        }
+        fresh.setPassword(hash);
+        fresh.setPasswordChangedAt(LocalDateTime.now(clock));
+        return userRepository.save(fresh);
     }
 }

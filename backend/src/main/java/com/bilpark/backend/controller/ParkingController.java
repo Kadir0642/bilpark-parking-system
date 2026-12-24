@@ -2,13 +2,16 @@ package com.bilpark.backend.controller;
 
 import com.bilpark.backend.model.ParkSpot;
 import com.bilpark.backend.model.ParkingRecord;
+import com.bilpark.backend.model.ParkingStatus;
 import com.bilpark.backend.model.StreetLocation;
 import com.bilpark.backend.common.ApiException;
+import com.bilpark.backend.common.Days;
 import com.bilpark.backend.common.DeviceIds;
 import com.bilpark.backend.common.ErrorCodes;
 import com.bilpark.backend.common.PlateLookupRateLimiter;
 import com.bilpark.backend.model.PaymentMethod;
 import com.bilpark.backend.service.ParkingService;
+import com.bilpark.backend.service.RecordSummaryService;
 import com.bilpark.backend.service.ShiftService;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.http.ResponseEntity;
@@ -31,20 +34,20 @@ public class ParkingController {
 
     private final ParkingService parkingService;
     private final com.bilpark.backend.repository.UserRepository userRepository;
-    private final com.bilpark.backend.repository.ParkingRecordRepository parkingRecordRepository;
+    private final RecordSummaryService summaries;
     private final ShiftService shiftService;
     private final PlateLookupRateLimiter plateLookupLimiter;
 
     public ParkingController(ParkingService parkingService,
                              com.bilpark.backend.repository.UserRepository userRepository,
-                             com.bilpark.backend.repository.ParkingRecordRepository parkingRecordRepository,
+                             RecordSummaryService summaries,
                              ShiftService shiftService,
                              PlateLookupRateLimiter plateLookupLimiter) {
         this.shiftService = shiftService;
         this.plateLookupLimiter = plateLookupLimiter;
         this.parkingService = parkingService;
         this.userRepository = userRepository;
-        this.parkingRecordRepository = parkingRecordRepository;
+        this.summaries = summaries;
     }
 
     // Token sahibi kullanıcıyı bulur (bölge kısıtı için)
@@ -62,7 +65,9 @@ public class ParkingController {
         java.time.LocalDateTime now = java.time.LocalDateTime.now();
         java.util.List<java.util.Map<String, Object>> result = new java.util.ArrayList<>();
 
-        for (com.bilpark.backend.model.Shift sh : shiftService.listOpenShifts()) {
+        List<com.bilpark.backend.model.Shift> open = shiftService.listOpenShifts();
+        Map<Long, Double> revenue = summaries.revenueByShift(open, now);
+        for (com.bilpark.backend.model.Shift sh : open) {
             java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
             map.put("shiftId", sh.getId());
             map.put("username", sh.getUsername());
@@ -77,9 +82,7 @@ public class ParkingController {
             map.put("startTime", sh.getStartTime());
             map.put("lastLogin", sh.getStartTime()); // panel uyumu
             map.put("activeMinutes", java.time.Duration.between(sh.getStartTime(), now).toMinutes());
-            Double income = parkingRecordRepository.getIncomeByCollectorAndDevice(
-                    sh.getUser(), sh.getDeviceId(), sh.getStartTime(), now);
-            map.put("revenue", income != null ? income : 0.0);
+            map.put("revenue", revenue.get(sh.getId()));
             result.add(map);
         }
         return ResponseEntity.ok(result);
@@ -190,9 +193,11 @@ public class ParkingController {
     }
 
     // GET /api/parking/history?street=TEVFIK_BEY — Last 50 records for a street
+    //   [&status=RUNAWAY]  newest 200 records with that status
     @GetMapping("/history")
-    public List<ParkingRecord> getHistory(@RequestParam StreetLocation street) {
-        return parkingService.getHistoryByLocation(street);
+    public List<ParkingRecord> getHistory(@RequestParam StreetLocation street,
+                                          @RequestParam(required = false) ParkingStatus status) {
+        return parkingService.getHistoryByLocation(street, status);
     }
 
     // GET /api/parking/history/search?plate=34ABC
@@ -235,6 +240,15 @@ public class ParkingController {
         ));
     }
 
+    private static java.time.LocalDate day(String name, String value) {
+        try {
+            return Days.parse(value);
+        } catch (java.time.format.DateTimeParseException e) {
+            throw ApiException.badRequest(ErrorCodes.BAD_REQUEST,
+                    "Geçersiz tarih (" + name + "): yyyy-MM-dd biçiminde olmalıdır.");
+        }
+    }
+
     // --- BI Endpoints for Admin Dashboard ---
     
     // GET /api/parking/bi/income-summary?start=2026-01-01&end=2026-12-31
@@ -243,57 +257,13 @@ public class ParkingController {
             @RequestParam(required = false) String start, 
             @RequestParam(required = false) String end) {
         
-        java.time.LocalDateTime now = java.time.LocalDateTime.now();
         java.time.LocalDateTime customStart = null;
         java.time.LocalDateTime customEnd = null;
-        
         if (start != null && end != null) {
-            customStart = java.time.LocalDate.parse(start).atStartOfDay();
-            customEnd = java.time.LocalDate.parse(end).plusDays(1).atStartOfDay();
+            customStart = day("start", start).atStartOfDay();
+            customEnd = day("end", end).plusDays(1).atStartOfDay();
         }
-
-        // Daily
-        java.time.LocalDateTime startOfDay = now.toLocalDate().atStartOfDay();
-        java.time.LocalDateTime endOfDay = startOfDay.plusDays(1);
-        if (customStart != null) {
-            if (startOfDay.isBefore(customStart)) startOfDay = customStart;
-            if (endOfDay.isAfter(customEnd)) endOfDay = customEnd;
-        }
-        Double daily = (startOfDay.isBefore(endOfDay)) ? parkingService.getIncomeByDateRange(startOfDay, endOfDay) : 0.0;
-
-        // Weekly
-        java.time.LocalDateTime startOfWeek = now.minusDays(7);
-        java.time.LocalDateTime endOfWeek = now;
-        if (customStart != null) {
-            if (startOfWeek.isBefore(customStart)) startOfWeek = customStart;
-            if (endOfWeek.isAfter(customEnd)) endOfWeek = customEnd;
-        }
-        Double weekly = (startOfWeek.isBefore(endOfWeek)) ? parkingService.getIncomeByDateRange(startOfWeek, endOfWeek) : 0.0;
-
-        // Monthly
-        java.time.LocalDateTime startOfMonth = java.time.LocalDate.now().withDayOfMonth(1).atStartOfDay();
-        java.time.LocalDateTime endOfMonth = now;
-        if (customStart != null) {
-            if (startOfMonth.isBefore(customStart)) startOfMonth = customStart;
-            if (endOfMonth.isAfter(customEnd)) endOfMonth = customEnd;
-        }
-        Double monthly = (startOfMonth.isBefore(endOfMonth)) ? parkingService.getIncomeByDateRange(startOfMonth, endOfMonth) : 0.0;
-
-        // Yearly (Total in period if selected)
-        java.time.LocalDateTime startOfYear = java.time.LocalDate.now().withDayOfYear(1).atStartOfDay();
-        java.time.LocalDateTime endOfYear = now;
-        if (customStart != null) {
-            startOfYear = customStart;
-            endOfYear = customEnd;
-        }
-        Double yearly = (startOfYear.isBefore(endOfYear)) ? parkingService.getIncomeByDateRange(startOfYear, endOfYear) : 0.0;
-
-        return Map.of(
-                "daily", daily != null ? daily : 0.0,
-                "weekly", weekly != null ? weekly : 0.0,
-                "monthly", monthly != null ? monthly : 0.0,
-                "yearly", yearly != null ? yearly : 0.0
-        );
+        return summaries.incomeSummary(java.time.LocalDateTime.now(), customStart, customEnd);
     }
 
     // GET /api/parking/bi/income-by-type
@@ -320,8 +290,8 @@ public class ParkingController {
             @RequestParam(required = false) String start, 
             @RequestParam(required = false) String end) {
         if (start != null && end != null) {
-            java.time.LocalDateTime customStart = java.time.LocalDate.parse(start).atStartOfDay();
-            java.time.LocalDateTime customEnd = java.time.LocalDate.parse(end).plusDays(1).atStartOfDay();
+            java.time.LocalDateTime customStart = day("start", start).atStartOfDay();
+            java.time.LocalDateTime customEnd = day("end", end).plusDays(1).atStartOfDay();
             return parkingService.getRecordsByDateRange(customStart, customEnd);
         }
         return parkingService.getLast100Records();

@@ -1,5 +1,6 @@
 package com.bilpark.backend.audit;
 
+import com.bilpark.backend.auth.BilparkUserDetails;
 import com.bilpark.backend.common.ClientIp;
 import com.bilpark.backend.common.DeviceIds;
 import com.bilpark.backend.model.AuditAction;
@@ -65,8 +66,13 @@ public class AuditService {
                 .filter(a -> a.startsWith("ROLE_"))
                 .map(a -> a.substring(5))
                 .findFirst().orElse(null);
-        Long actorId = userRepository.findByUsername(auth.getName()).map(User::getId).orElse(null);
-        return save(actorId, auth.getName(), role, action, entityType, entityId, summary, before, after);
+        return save(actorId(auth), auth.getName(), role, action, entityType, entityId, summary, before, after);
+    }
+
+    /** The id of a user never changes, so the authenticated principal is enough; no users query per audit row. */
+    private Long actorId(Authentication auth) {
+        if (auth.getPrincipal() instanceof BilparkUserDetails u && u.getUserId() != null) return u.getUserId();
+        return userRepository.findByUsername(auth.getName()).map(User::getId).orElse(null);
     }
 
     /** Explicit actor (e.g. at login, before the security context holds the user). */

@@ -14,6 +14,7 @@ Most documents are in Turkish. The project overview is in the [main README](../R
 |---|---|
 | [api-asama3.md](api-asama3.md) | Health, streets and zones, tariff engine and day-by-day breakdown, fee and debt endpoints, live sync (SSE and `/api/sync`), user deactivation |
 | [api-asama5.md](api-asama5.md) | Role table, license and read-only mode, own account, user admin, shifts, record cancellation, audit log, settings, Excel/CSV reports, developer endpoints, retention job |
+| [api-ozet-ve-hata.md](api-ozet-ve-hata.md) | Officer's daily summary, open runaway debt, bounded history reads, error contract (what 4xx / 500 / 503 mean), health hints |
 | [api-arac-tipleri.md](api-arac-tipleri.md) | Vehicle types as data (Flyway V5), tariff map per type, idempotent check-in (`checkInRequestId`), offline entry time (`clientEntryTime`) |
 
 Interactive API docs are served by the backend at `/swagger-ui.html`.

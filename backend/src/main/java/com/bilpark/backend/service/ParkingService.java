@@ -40,12 +40,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -160,7 +160,7 @@ public class ParkingService
         try {
             client = OffsetDateTime.parse(clientEntryTime.trim())
                     .atZoneSameInstant(clock.getZone()).toLocalDateTime();
-        } catch (DateTimeParseException e) {
+        } catch (DateTimeException e) { // unreadable, or a year no time zone can hold
             log.warn("Unparseable clientEntryTime '{}', using server time", clientEntryTime);
             return new EntryTime(now, "SERVER");
         }
@@ -206,8 +206,9 @@ public class ParkingService
         String plate = PlateNormalizer.normalize(licensePlate, foreignPlate);
         String countryCode = PlateNormalizer.normalizeCountryCode(foreignCountryCode, foreignPlate);
 
+        Zone assigned = null;
         if (isOfficer(actor)) {
-            Zone assigned = requireAssignedZone(actor);
+            assigned = requireAssignedZone(actor);
             if (zoneId == null) {
                 zoneId = assigned.getId();
             } else if (!zoneId.equals(assigned.getId())) {
@@ -244,7 +245,9 @@ public class ParkingService
                 : vehicleType.trim().toUpperCase(Locale.ROOT);
         vehicleTypeService.requireActive(type);
 
-        Zone zone = zoneId != null ? zoneRepository.findById(zoneId).orElse(null) : null;
+        // Görevlinin bölgesi az önce kullanıcısıyla birlikte okundu (zoneId yukarıda onunla eşitlendi)
+        Zone zone = assigned != null ? assigned
+                : zoneId != null ? zoneRepository.findById(zoneId).orElse(null) : null;
 
         ParkSpot newSpot = new ParkSpot(plate, street, type, "Merkez", "Bilecik", side, zone);
         newSpot.setForeignPlate(foreignPlate);
@@ -275,8 +278,7 @@ public class ParkingService
         ParkSpot result = saved != null ? saved : newSpot;
         if (checkInRequestId != null) {
             try {
-                checkInRequestRepository.saveAndFlush(new CheckInRequest(
-                        checkInRequestId, plate, result.getId(), LocalDateTime.now(clock)));
+                checkInRequestRepository.insert(checkInRequestId, plate, result.getId(), LocalDateTime.now(clock));
             } catch (DataIntegrityViolationException e) {
                 // Aynı kimlikle eşzamanlı ikinci istek; bu işlem geri alınır
                 log.info("Concurrent duplicate check-in request id {}", checkInRequestId);
@@ -527,7 +529,7 @@ public class ParkingService
     @Transactional
     public Map<String, Object> cancelRecord(Long id, String reason, User admin) {
         String why = cleanReason(reason);
-        ParkingRecord r = parkingRecordRepository.findById(id)
+        ParkingRecord r = parkingRecordRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> ApiException.notFound(ErrorCodes.NOT_FOUND, "Kayıt bulunamadı: " + id));
         if (r.getStatus() == ParkingStatus.CANCELLED) {
             throw ApiException.conflict(ErrorCodes.ALREADY_CANCELLED, "Bu kayıt zaten iptal edilmiş.");
@@ -703,13 +705,21 @@ public class ParkingService
         return withSubscriptionAndDebt(parkSpotRepository.findByStreet(street));
     }
 
-    public List<ParkingRecord> getHistoryByLocation(StreetLocation street){
-        return parkingRecordRepository.findTop50ByStreetOrderByEntryTimeDesc(street);
+    // status null: caddenin son 50 kaydı (eski davranış); verilirse yalnız o durumdaki en yeni 200 kayıt
+    public List<ParkingRecord> getHistoryByLocation(StreetLocation street, ParkingStatus status){
+        return status == null
+                ? parkingRecordRepository.findTop50ByStreetOrderByEntryTimeDesc(street)
+                : parkingRecordRepository.findTop200ByStreetAndStatusOrderByEntryTimeDesc(street, status);
     }
 
-    // Plaka arama: doğrulama yok, parça arama
+    // Bundan kısa arama neredeyse bütün geçmişle eşleşir ("-" temizlenince boş kalır): sonuç yok sayılır
+    static final int SEARCH_MIN_LENGTH = 2;
+
+    // Plaka arama: doğrulama yok, parça arama; en yeni 200 eşleşme
     public List<ParkingRecord> searchHistoryByPlate(String plate){
-        return parkingRecordRepository.findByLicensePlateContainingOrderByEntryTimeDesc(PlateNormalizer.clean(plate));
+        String part = PlateNormalizer.clean(plate);
+        if (part.length() < SEARCH_MIN_LENGTH) return List.of();
+        return parkingRecordRepository.findTop200ByLicensePlateContainingOrderByEntryTimeDesc(part);
     }
 
     // --- BORÇ SORGULAMA ---

@@ -16,7 +16,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
@@ -29,7 +28,6 @@ public class AuthController {
     private static final Logger log = LoggerFactory.getLogger(AuthController.class);
 
     private final AuthenticationManager authenticationManager;
-    private final CustomUserDetailsService userDetailsService;
     private final JwtUtil jwtUtil;
     private final UserRepository userRepository;
     private final ShiftService shiftService;
@@ -37,7 +35,6 @@ public class AuthController {
     private final LoginRateLimiter loginRateLimiter;
 
     public AuthController(AuthenticationManager authenticationManager,
-                          CustomUserDetailsService userDetailsService,
                           JwtUtil jwtUtil,
                           UserRepository userRepository,
                           ShiftService shiftService,
@@ -46,7 +43,6 @@ public class AuthController {
         this.auditService = auditService;
         this.loginRateLimiter = loginRateLimiter;
         this.authenticationManager = authenticationManager;
-        this.userDetailsService = userDetailsService;
         this.jwtUtil = jwtUtil;
         this.userRepository = userRepository;
         this.shiftService = shiftService;
@@ -82,13 +78,11 @@ public class AuthController {
             loginRateLimiter.abandon(attempt); // no-op when failed/succeeded already settled it
         }
 
-        final UserDetails userDetails = userDetailsService.loadUserByUsername(request.username());
-        final String token = jwtUtil.generateToken(userDetails);
-
+        // Read once more after the password check: the token and the answer carry the current role and zone
         User user = userRepository.findByUsername(request.username()).orElseThrow();
+        final String token = jwtUtil.generateToken(CustomUserDetailsService.toDetails(user, false));
 
-        user.setLastLoginTime(java.time.LocalDateTime.now());
-        userRepository.save(user);
+        userRepository.updateLastLoginTime(user.getId(), java.time.LocalDateTime.now());
 
         // Officers get a shift per device; admin has none
         Shift shift = shiftService.openShift(user, DeviceIds.sanitize(deviceHeader));
@@ -166,8 +160,7 @@ public class AuthController {
                 shiftService.closeShift(user, DeviceIds.sanitize(deviceHeader));
                 auditService.logAs(user, AuditAction.LOGOUT, "User", user.getId(),
                         user.getUsername() + " çıkış yaptı", null, null);
-                user.setLastLoginTime(null);
-                userRepository.save(user);
+                userRepository.updateLastLoginTime(user.getId(), null);
             }
         }
         return ResponseEntity.ok(Map.of("message", "Çıkış yapıldı, vardiya kapatıldı."));

@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AuthUserCacheTest {
 
     private static UserDetails user(String name) {
-        return new BilparkUserDetails(name, "", true, List.of(), null);
+        return new BilparkUserDetails(1L, name, "", true, List.of(), null);
     }
 
     private static Function<String, UserDetails> counting(AtomicInteger calls) {

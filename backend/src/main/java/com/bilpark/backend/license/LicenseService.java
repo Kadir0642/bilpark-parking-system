@@ -8,6 +8,8 @@ import com.bilpark.backend.model.LicenseInfo;
 import com.bilpark.backend.model.SyncEventType;
 import com.bilpark.backend.repository.LicenseInfoRepository;
 import com.bilpark.backend.sync.ChangePublisher;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -44,22 +46,39 @@ public class LicenseService {
     private static final int DEFAULT_GRACE_DAYS = 15;
     private static final int MAX_GRACE_DAYS = 365;
 
-    /** Status body of GET /api/license/status. warningLevel: 30 / 7 / 1 while ACTIVE, 0 after expiry, null otherwise. */
+    /**
+     * Status body of GET /api/license/status. warningLevel: 30 / 7 / 1 while ACTIVE, 0 after expiry, null otherwise.
+     * minBuild / latestBuild: field app builds from the environment, left out when not set; nothing enforces them.
+     */
     public record LicenseStatus(String licensee, LocalDate expiresOn, int graceDays, LocalDate graceEndsOn,
                                 long daysLeft, long graceDaysLeft, String state, Integer warningLevel,
                                 boolean readOnly, String message, LocalDateTime updatedAt, String updatedBy,
-                                String note) {}
+                                String note,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) Integer minBuild,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) Integer latestBuild) {
+
+        LicenseStatus withBuilds(Integer minBuild, Integer latestBuild) {
+            return new LicenseStatus(licensee, expiresOn, graceDays, graceEndsOn, daysLeft, graceDaysLeft, state,
+                    warningLevel, readOnly, message, updatedAt, updatedBy, note, minBuild, latestBuild);
+        }
+    }
 
     private final LicenseInfoRepository repository;
     private final AuditService auditService;
     private final ChangePublisher changePublisher;
     private final Clock clock;
+    private final Integer minBuild;
+    private final Integer latestBuild;
 
     private volatile Boolean cachedReadOnly;
     private volatile long cachedAt;
 
     public LicenseService(LicenseInfoRepository repository, AuditService auditService,
-                          ChangePublisher changePublisher, Clock clock) {
+                          ChangePublisher changePublisher, Clock clock,
+                          @Value("${bilpark.app.min-build:}") String minBuild,
+                          @Value("${bilpark.app.latest-build:}") String latestBuild) {
+        this.minBuild = build(minBuild);
+        this.latestBuild = build(latestBuild);
         this.repository = repository;
         this.auditService = auditService;
         this.changePublisher = changePublisher;
@@ -84,7 +103,7 @@ public class LicenseService {
 
     @Transactional
     public LicenseStatus status() {
-        return statusOf(current(), LocalDate.now(clock));
+        return statusOf(current(), LocalDate.now(clock)).withBuilds(minBuild, latestBuild);
     }
 
     /** Pure state computation for a license and a day (tested directly). */
@@ -117,7 +136,13 @@ public class LicenseService {
             message = READ_ONLY_MESSAGE;
         }
         return new LicenseStatus(l.getLicensee(), l.getExpiresOn(), grace, graceEnd, daysLeft, graceLeft, state,
-                warning, STATE_READ_ONLY.equals(state), message, l.getUpdatedAt(), l.getUpdatedBy(), l.getNote());
+                warning, STATE_READ_ONLY.equals(state), message, l.getUpdatedAt(), l.getUpdatedBy(), l.getNote(), null, null);
+    }
+
+    /** A build number from the environment; anything but a positive integer counts as not set. */
+    static Integer build(String raw) {
+        if (raw == null || !raw.trim().matches("[1-9][0-9]{0,8}")) return null;
+        return Integer.valueOf(raw.trim());
     }
 
     /** Cached for 60 s: checked on every write request. */

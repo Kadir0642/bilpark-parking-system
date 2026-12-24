@@ -30,8 +30,8 @@ class AuthControllerOverloadTest {
     // 3 failures lock the username at one address; 100 attempts per IP
     private final LoginRateLimiter limiter = new LoginRateLimiter(true, 3, 900, "60", 1000, 100, 60, 1000,
             new ClientIp(1), Clock.systemUTC());
-    private final AuthController controller = new AuthController(manager, mock(CustomUserDetailsService.class),
-            mock(JwtUtil.class), mock(UserRepository.class), mock(ShiftService.class), audit, limiter);
+    private final AuthController controller = new AuthController(manager, mock(JwtUtil.class),
+            mock(UserRepository.class), mock(ShiftService.class), audit, limiter);
 
     private static InternalAuthenticationServiceException databaseDown() {
         return new InternalAuthenticationServiceException("lookup failed",

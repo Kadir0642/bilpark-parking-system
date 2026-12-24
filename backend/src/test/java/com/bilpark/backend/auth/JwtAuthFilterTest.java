@@ -77,7 +77,7 @@ class JwtAuthFilterTest {
     @Test
     void validTokenAuthenticates() throws Exception {
         validToken();
-        when(users.loadForToken("tevfik")).thenReturn(new BilparkUserDetails("tevfik", "", true,
+        when(users.loadForToken("tevfik")).thenReturn(new BilparkUserDetails(1L, "tevfik", "", true,
                 List.of(new SimpleGrantedAuthority("ROLE_OFFICER")), null));
         MockHttpServletResponse res = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();
@@ -104,7 +104,7 @@ class JwtAuthFilterTest {
     @Test
     void passiveUserStaysAnonymous() throws Exception {
         validToken();
-        when(users.loadForToken("tevfik")).thenReturn(new BilparkUserDetails("tevfik", "", false,
+        when(users.loadForToken("tevfik")).thenReturn(new BilparkUserDetails(1L, "tevfik", "", false,
                 List.of(new SimpleGrantedAuthority("ROLE_OFFICER")), null));
         MockFilterChain chain = new MockFilterChain();
 
@@ -117,7 +117,7 @@ class JwtAuthFilterTest {
     @Test
     void tokenIssuedBeforePasswordChangeStaysAnonymous() throws Exception {
         validToken(); // iat = 60 s ago
-        when(users.loadForToken("tevfik")).thenReturn(new BilparkUserDetails("tevfik", "", true,
+        when(users.loadForToken("tevfik")).thenReturn(new BilparkUserDetails(1L, "tevfik", "", true,
                 List.of(new SimpleGrantedAuthority("ROLE_OFFICER")), java.time.Instant.now()));
         MockFilterChain chain = new MockFilterChain();
 

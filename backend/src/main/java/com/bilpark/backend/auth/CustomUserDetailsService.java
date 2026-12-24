@@ -42,8 +42,9 @@ public class CustomUserDetailsService implements UserDetailsService {
                 .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username));
     }
 
-    private static UserDetails toDetails(User user, boolean withPassword) {
+    static UserDetails toDetails(User user, boolean withPassword) {
         return new BilparkUserDetails(
+                user.getId(),
                 user.getUsername(),
                 withPassword ? user.getPassword() : "",
                 user.isActive(),
