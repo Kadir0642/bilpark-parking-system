@@ -183,7 +183,7 @@ test('geçersiz giriş ve bağlantı hatası', async () => {
 // Not: başsız Chrome'un sahte kamera aygıtı (Windows) ara sıra akışı kendiliğinden bitirip aygıtı kaybediyor
 // (sayfadan bağımsız; yalın getUserMedia denemesinde de görüldü). Bu durumda sayfa "Kamera açılamadı" deyip
 // klavyeye döner; test bunu doğrular ve her seferinde yeni bir tarayıcıyla (taze aygıt) en fazla 5 kez dener.
-// CI bu web testlerini koşmaz (maven.yml / flutter.yml); yerelde npm test ile çalıştırılır.
+// CI: web.yml; yerelde npm test.
 async function cameraFlow(b) {
   const { page, log } = await openPage('kamera=1', { b });
   try {
