@@ -53,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -100,7 +101,7 @@ public class ParkingService
 
     public List<ParkSpot> getAllSpots()
     {
-        return withSubscriptionAndDebt(parkSpotRepository.findAll());
+        return snapshotOfAll().spots();
     }
 
     // Listelerde @Transient alanları doldurur: abonelik ve kaçak borç, tüm liste için iki sorgu (N+1 yok)
@@ -707,32 +708,24 @@ public class ParkingService
 
     // --- FİLTRELEME SERVİSLERİ ---
     public List<ParkSpot> getSpotsByStreet(StreetLocation street){
-        return withSubscriptionAndDebt(parkSpotRepository.findByStreet(street));
+        return snapshotByStreet(street).spots();
     }
 
     /** Araç listesi ve canlı olay sürümü: liste, bu sürüme kadarki bütün olayları yansıtır (X-Sync-Version). */
     public record SpotSnapshot(List<ParkSpot> spots, long version) {}
 
     public SpotSnapshot snapshotByStreet(StreetLocation street) {
-        return snapshot(() -> parkSpotRepository.findByStreetWithVersion(street));
+        return snapshot(parkSpotRepository.findByStreetWithVersion(street));
     }
 
     public SpotSnapshot snapshotOfAll() {
-        return snapshot(parkSpotRepository::findAllWithVersion);
+        return snapshot(parkSpotRepository.findAllWithVersion());
     }
 
-    // Satırlar ve sürüm tek SQL ifadesinden, yani aynı andan gelir. Boş sonuç sürüm taşımaz: o zaman sürüm ÖNCE,
-    // liste ondan SONRA okunur (ters sırada araya giren giriş ne listede ne de sürümden sonraki olaylarda olurdu).
-    private SpotSnapshot snapshot(Supplier<List<ParkSpotRepository.VersionedSpot>> read) {
-        List<ParkSpotRepository.VersionedSpot> rows = read.get();
-        long version = 0;
-        if (rows.isEmpty()) {
-            version = syncEventRepository.latestVersion();
-            rows = read.get();
-        }
-        if (!rows.isEmpty()) version = rows.get(0).getVersion();
-        List<ParkSpot> spots = rows.stream().map(ParkSpotRepository.VersionedSpot::getSpot).toList();
-        return new SpotSnapshot(withSubscriptionAndDebt(spots), version);
+    private SpotSnapshot snapshot(List<ParkSpotRepository.VersionedSpot> rows) {
+        List<ParkSpot> spots = rows.stream().map(ParkSpotRepository.VersionedSpot::getSpot)
+                .filter(Objects::nonNull).toList(); // boş liste: yalnız sürüm taşıyan tek satır
+        return new SpotSnapshot(withSubscriptionAndDebt(spots), rows.get(0).getVersion());
     }
 
     public List<ParkingRecord> getHistoryByLocation(StreetLocation street){
