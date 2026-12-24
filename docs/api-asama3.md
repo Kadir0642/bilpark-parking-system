@@ -197,6 +197,8 @@ Memurun ödeme ekranı için kullanılır. Gövde `/debt` ile aynıdır, ayrıca
 
 ## 5. Anlık senkron (SSE)
 
+> Olay yükleri, sıra garantisi, liste sürümü ve yeni istemcinin izleyeceği adımlar için güncel sözleşme: [api-canli-senkron.md](api-canli-senkron.md). Bu bölümdeki bağlanma, bilet ve kare biçimi geçerlidir.
+
 Mevcut 6 saniyelik yoklamanın yerini alır. Ağ trafiği yalnızca olay olduğunda ve 25 saniyede bir küçük canlılık sinyaliyle oluşur.
 
 ### Önerilen istemci akışı
