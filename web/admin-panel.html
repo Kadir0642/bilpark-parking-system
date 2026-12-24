@@ -517,8 +517,8 @@
     let incomeChart = null;
     let incomeData = null;
     let globalHistoryData = [];
-    let shiftsData = [];
-    let spotsData = [];
+    let shiftsData = null;  // null: henüz yüklenmedi ("yok" diye çizilmez)
+    let spotsData = null;
     let currentPage = 1;
     let expandedKey = null;
     let lastGoodTime = null;
@@ -1155,6 +1155,7 @@
     }
 
     function renderSpots() {
+        if (!spotsData) return;
         $('kpiSpots').textContent = spotsData.length;
         const perStreet = {};
         spotsData.forEach(s => { perStreet[s.street] = (perStreet[s.street] || 0) + 1; });
@@ -1253,7 +1254,7 @@
 
     // ---- 4. Kayıtlar ----
     const RECORD_LIMIT = 100; // bi/last-records dönemsiz çağrıda en yeni 100 kaydı döndürür
-    let historyQuery = '';    // ekrandaki kayıtların ait olduğu dönem sorgusu ('' = dönemsiz)
+    let historyQuery = null;  // ekrandaki kayıtların ait olduğu dönem sorgusu ('' = dönemsiz, null = henüz yüklenmedi)
     let historySeq = 0;
     const isTruncated = () => !historyQuery && globalHistoryData.length >= RECORD_LIMIT;
 
@@ -1402,7 +1403,7 @@
                 markDirty(['debt', 'runaways']);
                 cancelledPage = 0;
                 await Promise.all([load('history'), load('kpi'), load('cancelled')]);
-                renderLive();
+                noteFreshness();
             } catch (err) {
                 if (err.name === 'AuthError') { dlg.close(); return; }
                 setFieldError('cancelReason', 'cancelErr', err.message);
@@ -1467,7 +1468,7 @@
             return true;
         } catch (e) {
             cancelledRows = null;
-                if (e.name !== 'AuthError') $('cancelledBody').innerHTML = `<tr><td colspan="7" class="table-empty">${escapeHtml(e.message)}</td></tr>`;
+            if (e.name !== 'AuthError') $('cancelledBody').innerHTML = `<tr><td colspan="7" class="table-empty">${escapeHtml(e.message)}</td></tr>`;
             return false;
         }
     }
@@ -1511,12 +1512,16 @@
     function fetchRunaways() { return debtApi === false ? fetchHistoryTable() : requestOpenRunaways(runawayPage, RUNAWAY_PAGE_SIZE); }
 
     function renderRunaways() {
+        const loaded = historyQuery !== null;
         const all = globalHistoryData.filter(r => r.status === 'RUNAWAY');
-        $('rCount').textContent = all.length;
-        $('rCountNote').textContent = historyQuery ? 'seçili dönemde' : (isTruncated() ? `son ${RECORD_LIMIT} kayıt içinde` : 'tüm kayıtlarda');
+        if (loaded) {
+            $('rCount').textContent = all.length;
+            $('rCountNote').textContent = historyQuery ? 'seçili dönemde' : (isTruncated() ? `son ${RECORD_LIMIT} kayıt içinde` : 'tüm kayıtlarda');
+        }
 
         let list = null;
         if (debtApi === false) {
+            if (!loaded) return; // borç kayıtlardan hesaplanacak: gelmeden 0 yazılmaz
             const open = all.filter(r => !r.debtPaid);
             const limit = historyQuery ? 'yalnız seçili dönem' : `yalnız son ${RECORD_LIMIT} kayıt`;
             setDebtCards(open.reduce((s, r) => s + (r.fee || 0), 0), `${open.length} araç · ${limit}`);
@@ -1559,6 +1564,7 @@
         } catch (error) { console.error("Vardiya verisi hatası:", error); return false; }
     }
     function renderShifts() {
+        if (!shiftsData) return;
         $('kpiStaff').textContent = shiftsData.length;
         $('miniShiftBody').innerHTML = shiftsData.map(s => `<tr>
             <td>${escapeHtml(s.username)}</td>
@@ -1890,7 +1896,10 @@
             onList ? 'runaways' : 'debt'].map(load));
         await ready;
         if (gen !== live.gen) return false;
-        if (debtApi === false) ['debt', 'runaways'].forEach(n => dirty.delete(n)); // uç yok: borç kayıtlarla geldi
+        if (debtApi === false) { // uç yok: borç kayıtlarla gelir; kayıtlar alınamadıysa borç kartı yeniden dener
+            ['debt', 'runaways'].forEach(n => dirty.delete(n));
+            if (!onList && failed.has('history')) markFailed('debt');
+        }
         if (currentSection) pageCall(currentSection, 'onShow');
         if (results.some(Boolean)) noteFreshness(); else renderLive();
         schedule();
@@ -2500,7 +2509,7 @@
     function renderNamed() {
         renderSpots();
         refreshFilterOptions();
-        renderRecords();
+        if (historyQuery !== null) renderRecords();
         renderRunaways();
         renderShifts();
         renderCancelled();
@@ -2712,12 +2721,14 @@
         inflight.delete(name);
         if (ok) {
             failed.delete(name); delete fails[name];
-        } else {
-            fails[name] = (fails[name] || 0) + 1;
-            retryAt[name] = Date.now() + Math.min(RETRY_MAX_MS, 1000 * Math.pow(2, fails[name]));
-            failed.add(name); dirty.add(name);
-        }
+        } else markFailed(name);
         return ok;
+    }
+    // Başarısız bileşen kirli kalır; her denemede bekleme büyür
+    function markFailed(name) {
+        fails[name] = (fails[name] || 0) + 1;
+        retryAt[name] = Date.now() + Math.min(RETRY_MAX_MS, 1000 * Math.pow(2, fails[name]));
+        failed.add(name); dirty.add(name);
     }
     function noteFreshness() {
         if (![...failed].some(isActive)) lastGoodTime = new Date();
@@ -2776,6 +2787,7 @@
         currentPage = 1; expandedKey = null;
         updateArchiveButton();
         updateExcelButton();
+        lastRun.history = Date.now(); // dönem şimdi çekiliyor: ardından gelen olay 30 sn bekler
         refreshNow('kpi');
         refreshNow('history');
     });

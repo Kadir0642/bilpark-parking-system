@@ -102,6 +102,7 @@ test('bugünü içeren dönem: yalnız Kayıtlar/Kaçaklar açıkken ve en çok 
   const year = current();
   const page = await fake.open('#kayitlar', { state: { years: [year] } });
   await selectPeriod(page, year.id);
+  const selected = fake.hits(HISTORY).at(-1).at;
   await go(page, 'genel');
   await sleep(1000);
   let from = fake.log.length;
@@ -110,12 +111,14 @@ test('bugünü içeren dönem: yalnız Kayıtlar/Kaçaklar açıkken ve en çok 
   assert.equal(fake.hits(HISTORY, from).length, 0, 'genel bakışta dönem kayıtları çekilmez');
   from = fake.log.length;
   await go(page, 'kayitlar');
-  assert.ok(await waitFor(() => fake.hits(HISTORY, from).length === 1, 5000), 'bölüm açılınca bir kez');
   for (let i = 0; i < 3; i++) { await sleep(3000); fake.push('VEHICLE_EXITED'); }
   await sleep(3000);
-  assert.equal(fake.hits(HISTORY, from).length, 1, '30 sn dolmadan ikinci kez çekilmez');
-  assert.ok(await waitFor(() => fake.hits(HISTORY, from).length === 2, 30000), 'süre dolunca bir kez daha');
-  assert.ok(fake.hits(HISTORY, from)[1].at - fake.hits(HISTORY, from)[0].at >= 29500);
+  assert.equal(fake.hits(HISTORY, from).length, 0, 'dönem seçiminden sonraki 30 sn içinde çekilmez');
+  assert.ok(await waitFor(() => fake.hits(HISTORY, from).length === 1, 30000), 'süre dolunca bir kez');
+  assert.ok(fake.hits(HISTORY, from)[0].at - selected >= 29500);
+  fake.push('VEHICLE_EXITED');
+  await sleep(3000);
+  assert.equal(fake.hits(HISTORY, from).length, 1, 'hemen ardından gelen olay yeniden çekmez');
   await page.done();
 });
 
@@ -230,6 +233,21 @@ test('gizli sekmede başarısız bileşen denenmez; görünür olunca denenir', 
   assert.equal(fake.dataHits(from).length, 0);
   await page.evaluate(() => window.__hide(false));
   assert.ok(await waitFor(() => fake.hits(/\/parking\/spots$/, from).length >= 1, 5000));
+  await page.done();
+});
+
+test('yüklenemeyen veri "yok" ya da ₺0 diye gösterilmez', async () => {
+  const fail = { status: 500 };
+  const page = await fake.open('', { state: { open: null, fail: {
+    '/api/parking/spots': fail, '/api/parking/bi/shifts': fail, '/api/parking/bi/last-records': fail,
+  } } });
+  assert.equal(await text(page, '#kpiDebt'), '—', 'eski sunucuda borç kayıtlar gelmeden yazılmaz');
+  assert.equal(await text(page, '#zoneBars'), '');
+  assert.equal(await text(page, '#miniShiftBody'), '');
+  assert.equal(await text(page, '#recordsBody'), '');
+  assert.match(await text(page, '#sec-genel .live-pill'), /Veri güncellenemedi/);
+  fake.state.fail = {};
+  assert.ok(await waitFor(async () => (await text(page, '#kpiDebt')) === '₺0,00', 35000), 'veri gelince borç yazılır');
   await page.done();
 });
 

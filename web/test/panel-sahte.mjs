@@ -27,7 +27,7 @@ export function record(id, over = {}) {
 export function freshState() {
   return {
     records: [record(1)],
-    years: [],
+    years: [], income: [],
     open: { totalDebt: 0, content: [], totalElements: 0, totalPages: 0 }, // null: eski sunucu (404)
     spots: [], shifts: [], cancelled: [], tariffs: [], tariffCurrent: {}, vehicleTypes: [], streets: [],
     fail: {}, delay: {},
@@ -47,7 +47,7 @@ export async function startFake(root = WEB) {
       case '/api/sync': return [{ version: fake.version, events: [], hasMore: false }];
       case '/api/events/ticket': return [{ ticket: 't' }];
       case '/api/parking/spots': return [s.spots];
-      case '/api/parking/bi/income-by-type/details': return [[]];
+      case '/api/parking/bi/income-by-type/details': return [s.income];
       case '/api/parking/bi/income-summary': return [{ daily: 100, weekly: 200, monthly: 300, yearly: 400 }];
       case '/api/parking/bi/last-records': return [s.records];
       case '/api/parking/bi/shifts': return [s.shifts];
