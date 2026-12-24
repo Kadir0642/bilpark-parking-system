@@ -98,6 +98,8 @@ vardır). Tarayıcıdan okunabilir (CORS `Access-Control-Expose-Headers`).
 | `V` | `rows`'un dayandığı son listenin `X-Sync-Version` değeri |
 | `removed` | Çıktığı bilinen `spotId` kümesi (G5 sayesinde kalıcı doğrudur; yalnız RESET'te boşaltılır) |
 | `buffer` | Bir liste isteği uçuştayken gelen araç olayları; istek yokken boştur |
+| `held` | Bir `/sync?since=` isteği uçuştayken akıştan gelen olaylar; istek yokken boştur |
+| `epoch` | Her başlangıçta ve her RESET'te 1 artar. Her istek, gönderildiği andaki değeri yanına alır. |
 
 ### 5.1 Başlangıç
 
@@ -105,9 +107,15 @@ vardır). Tarayıcıdan okunabilir (CORS `Access-Control-Expose-Headers`).
 2. Ekran verileri yüklenir; araç listesi 5.3 ile alınır.
 3. `GET /api/events?since=C` açılır. 2 ile paralel olabilir ama 1 bitmeden başlamaz.
 
-### 5.2 Olay gelince (akıştan ya da `/sync`'ten, tek işlev)
+### 5.2 Olay gelince
+
+Akış olayları `onStreamEvent`'ten girer; `/sync` yanıtındakiler doğrudan `onEvent`'e verilir (5.5).
 
 ```
+onStreamEvent(e):
+  if /sync?since= uçuşta: held.add(e)  # C ilerlemez, yoksa yanıttaki daha eski olay atılırdı
+  else onEvent(e)
+
 onEvent(e):
   if e.version <= C: return          # yinelenen
   C = e.version
@@ -127,7 +135,8 @@ applyVehicle(e):
 
 upsert(spot):
   if spot.id in removed: return                  # geç gelen yanıt çıkmış aracı diriltmesin
-  aynı currentPlate'e sahip, id'si farklı satırı (ve geçici yerel satırı) sil
+  if aynı currentPlate'e sahip, id'si DAHA BÜYÜK satır var: return   # plaka yeniden girmiş, gelen satır eski
+  aynı currentPlate'e sahip, id'si daha küçük satırı (ve geçici yerel satırı) sil
   rows[spot.id] = spot
 
 remove(id):
@@ -143,6 +152,7 @@ fetchList():
   aynı anda tek istek; uçuşta istek varsa yenisini başlatma, bitince bir kez daha al
   buffer = []                                    # istekten ÖNCE
   yanıt = GET /api/parking/filter?street=...
+  istek eski epoch'tan: yanıtı at
   hata: buffer = []; eski rows durur ve olaylarla güncellenmeye devam eder; beklemeyle yeniden dene
   başlık yok ya da sayı değil: eski sunucu, 5.6
   V = başlık
@@ -157,16 +167,29 @@ Uçuştaki istek sırasında olaylar hem eldeki listeye hem `buffer`'a yazılır
 
 - Giriş yanıtı (`POST /api/parking/check-in`) tam satırdır: `upsert(yanıt)`. Kendi `VEHICLE_ENTERED` olayı sonra
   gelince aynı `id` üstüne yazılır, çift satır olmaz. Liste istenmez.
+- **İstisna:** istek eski `epoch`'ta gönderildiyse (yanıt beklenirken RESET geldiyse) yanıt satır olarak **eklenmez**;
+  birleştirilmiş tek `fetchList()` istenir. RESET aradaki olayları atlar: araç bu sırada çıkmış olabilir ve çıkış
+  olayı artık gelmez. İşlemin başarılı olduğu kullanıcıya yine gösterilir.
 - Çıkış, kaçak ve iptal başarılı olunca elindeki satırın `id` değeriyle `remove(id)`. Liste istenmez.
 - Yanıt alınamadıysa (zaman aşımı) sonuç belirsizdir; akış doğrusunu getirir, liste istenmez.
 
 ### 5.5 Kopma, eksik tamamlama ve RESET
 
 - Yeniden bağlanma `GET /api/events?since=C` ile **tek başına yeterlidir**; öncesinde `/sync` gerekmez.
-- `GET /api/sync?since=C` (HEARTBEAT ileri olduğunda): `events` sırayla `onEvent`'e verilir. `hasMore: true` ise yeni
-  `C` ile yinelenir. `hasMore: false` ise `C = max(C, version)`.
-- `RESET` karesi ya da `resetRequired: true`: `C = version` (**küçülebilir**), `removed = {}`, `V = 0`, sonra bütün
-  ekran verisi yeniden yüklenir ve `fetchList()` çağrılır. O an uçuşta olan liste yanıtı atılır.
+- `GET /api/sync?since=C` (HEARTBEAT ileri olduğunda), aynı anda tek istek:
+  1. Uçuştayken akış olayları `held`'de bekler, HEARTBEAT yok sayılır.
+  2. Yanıt: `events` sırayla `onEvent`'e verilir. `hasMore: true` ise yeni `C` ile yinelenir, `held` beklemeye devam
+     eder. `hasMore: false` ise `C = max(C, version)`, sonra `held` sırayla `onEvent`'e verilir ve boşaltılır.
+  3. Hata ya da zaman aşımı: `held` **uygulanmadan atılır**, akış kapatılıp `since=C` ile yeniden açılır. (Uygulansaydı
+     `C` eksik olayın önüne geçerdi.)
+  4. İstek eski `epoch`'tansa yanıt atılır.
+- `RESET` karesi ya da `resetRequired: true`: `epoch += 1`, `C = version` (**küçülebilir**), `removed = {}`,
+  `held = []`, `buffer = []`, `V = 0`; sonra bütün ekran verisi yeniden yüklenir ve `fetchList()` çağrılır. RESET
+  `/sync` uçuştayken de hemen uygulanır.
+
+HEARTBEAT ne zaman ileri olur: yeni sunucuda G2 nedeniyle akış içinde olay atlanmaz, `HEARTBEAT.version` da aynı
+bağlantıdan daha önce gönderilen son olaydır. Bu yüzden durum yalnız istemci bir kareyi kendisi düşürdüyse (ör.
+çözülemeyen JSON) ya da akışı `since` vermeden açtıysa oluşur. Eski sunucuda ise olağandır. Adımlar ikisinde de aynıdır.
 
 ### 5.6 Eski sunucuya düşüş
 
