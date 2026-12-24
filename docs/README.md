@@ -18,6 +18,12 @@ Most documents are in Turkish. The project overview is in the [main README](../R
 
 Interactive API docs are served by the backend at `/swagger-ui.html`.
 
+## Mobile app
+
+| Document | What it covers |
+|---|---|
+| [mobil-dayaniklilik.md](mobil-dayaniklilik.md) | How confirmed entries, payments and runaways survive rejection, timeouts and process death; sign-out order; HTTP client rules |
+
 ## Operations and deploy
 
 | Document | What it covers |

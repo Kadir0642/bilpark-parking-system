@@ -246,8 +246,8 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
 
   void _queuedSnack(String plate, {bool readOnly = false}) {
     if (!entryQueue.stored) {
-      _showSnack('$plate beklemede ama telefona yazılamadı. Gönderilene kadar uygulamayı kapatmayın.',
-          tone: BadgeTone.danger, duration: const Duration(seconds: 10));
+      _showSnack('$plate telefona yazılamadı. Gönderilene kadar uygulamayı açık tutun.',
+          duration: const Duration(seconds: 10));
     } else if (readOnly) {
       _showSnack('$plate beklemede. Lisans yenilenince gönderilecek.');
     } else {
@@ -274,7 +274,7 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
         _warnDebt(plate, r.body);
       case EntryResultKind.conflict || EntryResultKind.rejected:
         // Kayıt "gönderilemeyenler" listesinde duruyor ve üstteki bantta görünüyor (hangi caddede olursa olsun)
-        _showSnack('$plate girişi gönderilemedi. Ayrıntısı üstteki listede.', duration: const Duration(seconds: 7));
+        _showSnack('$plate girişi sisteme geçmedi. Üstteki sarı banda dokunun.', duration: const Duration(seconds: 7));
         if (mine) scheduleRefresh();
     }
   }
@@ -333,10 +333,10 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
     );
     final stored = await exitJournal.begin(intent);
     if (stored == null) {
-      _showSnack('${formatPlate(intent.plate)} için bir işlem zaten sürüyor, sonucunu bekleyin.');
+      _showSnack('${formatPlate(intent.plate)} için bir işlem sürüyor. Sonucunu bekleyin.');
     } else if (!stored) {
-      _showSnack('${formatPlate(intent.plate)} işlemi telefona yazılamadı. Sonucu görene kadar uygulamayı kapatmayın.',
-          tone: BadgeTone.danger, duration: const Duration(seconds: 7));
+      _showSnack('${formatPlate(intent.plate)} işlemi telefona yazılamadı. Sonucu görene kadar uygulamayı açık tutun.',
+          duration: const Duration(seconds: 7));
     }
     if (mounted) _ensurePendingTick();
   }
@@ -371,12 +371,16 @@ class ParkingMapScreenState extends State<ParkingMapScreen> with AutomaticKeepAl
         final debt = (body is Map && body['debt'] is num) ? body['debt'] as num : i.amount;
         _showSnack('$plate kaçak olarak işaretlendi — borç ${formatMoney(debt)}', tone: BadgeTone.danger);
       case ExitEventKind.confirmed:
-        _showSnack('$plate: ${i.kind == ExitKind.checkOut ? 'ödeme' : 'kaçak kaydı'} sunucuda kayıtlı, işlem tamam.',
+        _showSnack('$plate: ${i.kind == ExitKind.checkOut ? 'ödeme' : 'kaçak kaydı'} sisteme geçmiş, işlem tamam.',
             tone: BadgeTone.success);
       case ExitEventKind.problem:
-        final text = i.state == ExitState.unknown
-            ? '${i.kind == ExitKind.checkOut ? 'Ödemenin' : 'Kaçak kaydının'} sonucu doğrulanamadı, kontrol ediliyor.'
-            : i.message ?? '';
+        final pay = i.kind == ExitKind.checkOut;
+        final text = switch (i.state) {
+          ExitState.unknown when pay => 'Ödemenin sonucu doğrulanamadı, kontrol ediliyor. Yeniden ödeme almayın.',
+          ExitState.unknown => 'Kaçak kaydının sonucu doğrulanamadı, kontrol ediliyor.',
+          ExitState.notSaved => '${pay ? 'Ödeme' : 'Kaçak kaydı'} henüz sisteme geçmedi. Üstteki sarı banda dokunun.',
+          _ => 'Araç başka bir işlemle çıkmış. Üstteki sarı banda dokunun.',
+        };
         _showSnack('$plate: $text', duration: const Duration(seconds: 7));
     }
     // Sonuç belirsizse okuma da büyük olasılıkla başarısız olur; diğer durumlarda liste eskimiştir

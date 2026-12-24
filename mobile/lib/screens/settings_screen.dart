@@ -68,8 +68,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(l, style: _bold)),
                 if (lines.length > max) Text('ve ${lines.length - max} işlem daha', style: _bold),
                 const SizedBox(height: 8),
-                const Text('Henüz sunucuya kaydedilemedi. Vardiyayı bitirseniz de telefonda saklanır; '
-                    'yeniden giriş yaptığınızda karşınıza çıkar.'),
+                const Text('Henüz sisteme geçmedi. Bağlantı gelince yeniden deneyin. '
+                    'Şimdi bitirirseniz telefonda saklanır, kaybolmaz.'),
               ],
             ),
             actions: [

@@ -40,12 +40,12 @@ class UnsentEntry {
 
   /// Görevliye gösterilen neden, düz Türkçe.
   String get reason => switch (code) {
-        'ALREADY_PARKED' => message,
+        'ALREADY_PARKED' => '$message Yeni giriş açılmadı.',
         'INVALID_PLATE' || 'INVALID_COUNTRY_CODE' => 'Plaka kabul edilmedi. Doğru plakayla yeniden giriş yapın.',
         'VEHICLE_TYPE_INACTIVE' || 'UNKNOWN_VEHICLE_TYPE' => 'Bu araç tipi şu an kapalı. Başka tiple yeniden giriş yapın.',
         _ => statusCode == 403
-            ? 'Bu sahaya giriş yetkiniz görünmüyor. Sahanız değişmiş olabilir, yöneticinize sorun.'
-            : message,
+            ? 'Bu sahada giriş yetkiniz görünmüyor. Yöneticinize sorun.'
+            : 'Sistem bu girişi kabul etmedi (${message.replaceFirst(RegExp(r'[.\s]+$'), '')}). “Yeniden gönder”e basın, olmazsa yöneticinize haber verin.',
       };
 
   Map<String, dynamic> toJson() => {
@@ -91,6 +91,7 @@ class UnsentEntries {
     items.value = [e, ...items.value.where((x) => x.id != e.id)];
     if (await _store.write(items.value)) return true;
     items.value = [...old, ...items.value.where((x) => x.id != e.id)];
+    await _store.write(items.value); // sonradan yeniden yazılacak içerik de geri alınmış hâl olsun
     return false;
   }
 

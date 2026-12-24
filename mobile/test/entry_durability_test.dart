@@ -35,7 +35,7 @@ void main() {
       expect(u.entry.requestId, 'r1');
       expect(u.entry.plate, '34AAA111');
       expect(u.entry.createdAt, at);
-      expect(u.reason, contains('yöneticinize sorun'));
+      expect(u.reason, contains('Yöneticinize sorun'));
 
       final trace = LocalTraceLog();
       expect(await after.dismiss(u, trace: trace), isTrue);
@@ -70,6 +70,19 @@ void main() {
       expect(q.hasScheduledFlush, isTrue);
       expect(DurableList.writeFailed.value, isTrue);
       q.cancelScheduled();
+    });
+
+    test('iki listede birden kalan kayıt (yazma ile silme arasında ölüm) sonradan kabul edilirse listeden de çıkar', () async {
+      final e = entryOf('34AAA111', id: 'r1');
+      final before = UnsentEntries();
+      await before.add(UnsentEntry(entry: e, statusCode: 403, message: 'ret'));
+      await _queue((_) async => null).enqueue(e);
+      killProcess();
+      final q = _queue((_) async => null);
+      await q.load();
+      await q.flush();
+      expect(q.items.value, isEmpty);
+      expect(q.unsent.items.value, isEmpty);
     });
 
     test('yeniden gönder: aynı requestId ve saatle kuyruğa döner, gönderilince listeden çıkar', () async {

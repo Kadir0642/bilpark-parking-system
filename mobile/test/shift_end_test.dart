@@ -205,15 +205,15 @@ void main() {
       expect(seen.where((s) => s.contains('kaydedilmedi')), isEmpty);
       // 3 sn sonra sunucuya soruldu: araç hâlâ içeride. Bant her sekmede görünür, ödeme yeniden GÖNDERİLMEDİ
       await pumpFor(t, 4000);
-      expect(find.text('1 kayda bakmanız gerekiyor'), findsOneWidget);
+      expect(find.text('Bakmanız gereken 1 kayıt var'), findsOneWidget);
       await t.tap(find.text('Geçmiş'));
       await pumpFor(t, 600);
-      expect(find.text('1 kayda bakmanız gerekiyor'), findsOneWidget);
+      expect(find.text('Bakmanız gereken 1 kayıt var'), findsOneWidget);
       expect(server.log.where((l) => l.contains('check-out')), hasLength(1));
 
       // Görevli banttan listeye gider ve ödemeyi kendisi kaydeder
       server.onCheckOut = (_) async => server.ok({'fee': 50, 'paymentMethod': 'CASH'});
-      await t.tap(find.text('1 kayda bakmanız gerekiyor'));
+      await t.tap(find.text('Bakmanız gereken 1 kayıt var'));
       await pumpFor(t, 800);
       await t.tap(find.text('Ödemeyi kaydet'));
       await pumpFor(t, 800);
@@ -228,10 +228,10 @@ void main() {
     await boot(t, server, () async {
       await unsentEntries.add(UnsentEntry(entry: entryOf('06XYZ789', street: 'BASKA', user: 'ayse'), statusCode: 403, message: 'yetki yok'));
       await pumpFor(t, 300);
-      expect(find.text('1 kayda bakmanız gerekiyor'), findsOneWidget);
-      await t.tap(find.text('1 kayda bakmanız gerekiyor'));
+      expect(find.text('Bakmanız gereken 1 kayıt var'), findsOneWidget);
+      await t.tap(find.text('Bakmanız gereken 1 kayıt var'));
       await pumpFor(t, 800);
-      expect(find.textContaining('yöneticinize sorun'), findsOneWidget);
+      expect(find.textContaining('Yöneticinize sorun'), findsOneWidget);
       await t.tap(find.text('Kaldır'));
       await pumpFor(t, 400);
       await t.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Kaldır')));
@@ -239,7 +239,7 @@ void main() {
       expect(unsentEntries.items.value, isEmpty);
       await t.tap(find.byTooltip('Geri'));
       await pumpFor(t, 800);
-      expect(find.textContaining('bakmanız gerekiyor'), findsNothing);
+      expect(find.textContaining('Bakmanız gereken'), findsNothing);
     });
   });
 }

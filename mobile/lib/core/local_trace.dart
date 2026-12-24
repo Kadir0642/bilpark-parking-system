@@ -49,6 +49,7 @@ class LocalTraceLog {
     items.value = [t, ...before].take(maxItems).toList();
     if (await _store.write(items.value)) return true;
     items.value = items.value.where((x) => !identical(x, t)).toList();
+    await _store.write(items.value); // sonradan yeniden yazılacak içerik de geri alınmış hâl olsun
     return false;
   }
 }
